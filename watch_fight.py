@@ -222,15 +222,21 @@ class Observer:
                 "in_reach": d <= REACH,
             }
 
+        t = a.terrain
+        walls = [[float(t.wall_points[0, i, 0]), float(t.wall_points[0, i, 1])]
+                 for i in range(int(t.wall_count[0]))]
+        pits = [[float(t.hole_centers[0, i, 0]), float(t.hole_centers[0, i, 1]),
+                 float(t.hole_radii[0, i])]
+                for i in range(int(t.hole_count[0])) if float(t.hole_radii[0, i]) > 0.0]
         return {
             "ai": side(L), "enemy": side(E), "distance": d,
             "obstacles": [[float(a.obstacles[0, i, 0]), float(a.obstacles[0, i, 1]),
                            float(a.obstacle_ttl[0, i])] for i in range(int(a.obstacle_n[0]))],
             "step": int(a.step_count[0]), "log": list(self.log),
             "hills": [[float(c[0]), float(c[1]), float(r), float(h)]
-                      for c, r, h in zip(a.terrain.hill_centers[0], a.terrain.hill_radii[0],
-                                         a.terrain.hill_heights[0])
+                      for c, r, h in zip(t.hill_centers[0], t.hill_radii[0], t.hill_heights[0])
                       if r > 0 and h > 0],
+            "walls": walls, "pits": pits,
         }
 
 
@@ -512,7 +518,8 @@ def run_serve(model_path: str, port: int, seed: int, skill: float, stochastic: b
     obs = Observer(model, seed=seed, skill=skill, fair=fair, extra_obs=extra_obs,
                    stochastic=stochastic)
     st = {"dealt": 0.0, "taken": 0.0, "action": 0, "tech": "", "result": "", "fight": 1,
-          "fx": None, "pause": False, "log": []}
+          "fx": None, "pause": False, "log": [], "speed": 1.0,
+          "wins": 0, "losses": 0, "draws": 0}
     lock = threading.RLock()
 
     def advance() -> None:
@@ -526,10 +533,17 @@ def run_serve(model_path: str, port: int, seed: int, skill: float, stochastic: b
             st["tech"] = state["log"][-1] if state["log"] else ""
             st["result"] = res["result"]
             if res["over"]:
+                result = res["result"]
+                if "ПОБЕДА" in result:
+                    st["wins"] += 1
+                elif "погиб" in result:
+                    st["losses"] += 1
+                else:
+                    st["draws"] += 1
+                st["result"] = result
                 time.sleep(1.2)
                 st["fight"] += 1
                 st["dealt"] = st["taken"] = 0.0
-                st["result"] = ""
                 obs.reset(seed=seed + st["fight"] * 7919)
 
     def frame_png() -> bytes:
@@ -551,9 +565,7 @@ def run_serve(model_path: str, port: int, seed: int, skill: float, stochastic: b
         while True:
             if live and not st["pause"]:
                 advance()
-            elif not live:
-                pass
-            time.sleep(pace)
+            time.sleep(pace / max(st["speed"], 0.25))
 
     threading.Thread(target=loop, daemon=True).start()
 
@@ -572,6 +584,7 @@ def run_serve(model_path: str, port: int, seed: int, skill: float, stochastic: b
   <button onclick="step()">шаг вперёд</button>
   <button onclick="toggle()" id="tgl">__TOGGLE__</button>
   <button onclick="reset()">новый бой</button>
+  <a class="btn" href="/3d">3D-арена (реальное время)</a>
   <a class="btn" href="/api/state">JSON состояния</a>
 </div>
 <div class="hint">__HINT__</div>
@@ -604,6 +617,14 @@ setInterval(refresh, __PERIOD__);
 
         def do_GET(self):  # noqa: N802
             path = self.path.split("?")[0]
+            if path == "/three.module.min.js" or path == "/vendor/three.module.min.js":
+                data = (ROOT / "web" / "vendor" / "three.module.min.js").read_bytes()
+                self._send(200, data, "text/javascript; charset=utf-8")
+                return
+            if path in ("/3d", "/3d/", "/spectate3d", "/3d.html"):
+                data = (ROOT / "web" / "spectate3d.html").read_bytes()
+                self._send(200, data, "text/html; charset=utf-8")
+                return
             if path in ("/", "/index.html"):
                 hint = ("трансляция идёт сама — можно поставить на паузу и жать «шаг вперёд»"
                         if live else "жми «шаг вперёд», чтобы прокручивать бой")
@@ -618,6 +639,11 @@ setInterval(refresh, __PERIOD__);
                     payload = {"fight": st["fight"], "action": st["action"],
                                "dealt": st["dealt"], "taken": st["taken"],
                                "tech": st["tech"], "result": st["result"],
+                               "live": live and not st["pause"],
+                               "speed": st["speed"],
+                               "score": {"wins": st["wins"], "losses": st["losses"],
+                                         "draws": st["draws"]},
+                               "subtitle": SUBTITLE,
                                "state": obs.state()}
                 self._send(200, json.dumps(payload).encode(), "application/json")
             else:
@@ -632,13 +658,29 @@ setInterval(refresh, __PERIOD__);
                 advance()
             elif path == "/api/toggle":
                 st["pause"] = not st["pause"]
+                self._send(200, json.dumps({"ok": True, "live": live and not st["pause"]}).encode(),
+                           "application/json")
+                return
+            elif path == "/api/speed":
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                try:
+                    value = float(dict(p.split("=") for p in query.split("&") if "=" in p).get("value", 1.0))
+                except (ValueError, KeyError):
+                    value = 1.0
+                st["speed"] = max(0.25, min(4.0, value))
+                self._send(200, json.dumps({"ok": True, "speed": st["speed"]}).encode(),
+                           "application/json")
+                return
             elif path == "/api/reset":
                 with lock:
                     st["fight"] += 1
                     st["dealt"] = st["taken"] = 0.0
-                    st["result"] = ""
                     obs.reset(seed=seed + st["fight"] * 7919)
             self._send(200, b'{"ok":true}', "application/json")
+
+    SUBTITLE = (f"модель {Path(model_path).name} · противник skill {skill:.2f} · "
+                f"{'сэмплирование' if stochastic else 'argmax'} · "
+                f"{'честная арена' if fair else 'старая арена'}")
 
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     httpd.daemon_threads = True

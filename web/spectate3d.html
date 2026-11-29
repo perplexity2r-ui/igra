@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PVP ARENA 3D — наблюдение за агентом</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0d14; color: #eef4fc;
+    font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; }
+  .panel { position: absolute; background: rgba(16, 21, 32, .82); border: 1px solid #2c3648;
+    border-radius: 10px; backdrop-filter: blur(6px); }
+  #top { left: 12px; top: 12px; padding: 10px 14px; min-width: 420px; }
+  #top h1 { margin: 0 0 2px; font-size: 15px; letter-spacing: .3px; }
+  #top .sub { color: #93a3bd; font-size: 12px; }
+  #score { position: absolute; right: 12px; top: 12px; padding: 8px 12px; text-align: right; }
+  #score b { font-size: 18px; }
+  #hud { left: 12px; bottom: 12px; width: 330px; padding: 12px; display: grid; gap: 10px; }
+  .fighter { display: grid; gap: 4px; }
+  .name { font-weight: 700; font-size: 13px; display: flex; justify-content: space-between; }
+  .name.ai { color: #4ac8ff; }
+  .name.enemy { color: #ff6b6b; }
+  .bar { height: 9px; background: #2b3444; border-radius: 5px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0; transition: width .12s linear; }
+  .hp > i { background: #46d18a; }
+  .hp.low > i { background: #f0a04a; }
+  .abs > i { background: #ffd166; }
+  .cd { height: 5px; }
+  .cd > i { background: #6ea8ff; }
+  .meta { color: #8fa0ba; font-size: 11px; }
+  .tags { display: flex; gap: 4px; flex-wrap: wrap; }
+  .tag { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: #263248; color: #cfe0f5; }
+  .tag.hot { background: #4a2a1a; color: #ffc38a; }
+  #log { position: absolute; right: 12px; bottom: 12px; width: 300px; padding: 10px 12px;
+    font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  #log div { color: #b9c7dd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #log div:last-child { color: #fff; }
+  #controls { position: absolute; left: 50%; transform: translateX(-50%); bottom: 14px;
+    display: flex; gap: 8px; padding: 8px 10px; }
+  button, a.btn { background: #1b2233; color: #eef4fc; border: 1px solid #39445c; border-radius: 8px;
+    padding: 7px 13px; font-size: 13px; cursor: pointer; text-decoration: none; }
+  button:hover, a.btn:hover { background: #243049; }
+  button.on { background: #1c3a5e; border-color: #3d6f9e; }
+  #cams { position: absolute; right: 12px; top: 76px; display: flex; flex-direction: column; gap: 6px;
+    padding: 8px; }
+  #cams button { text-align: left; font-size: 12px; padding: 5px 10px; }
+  #banner { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);
+    padding: 18px 42px; border-radius: 12px; font-size: 30px; font-weight: 800; letter-spacing: .5px;
+    display: none; border: 2px solid; background: rgba(10, 13, 20, .88); }
+  .hint { color: #7d8ca5; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<div id="top" class="panel">
+  <h1>PVP ARENA 3D</h1>
+  <div class="sub" id="sub">загружаю арену…</div>
+</div>
+
+<div id="score" class="panel">
+  <div class="hint">счёт серии</div>
+  <b id="scoreline">0 : 0</b>
+  <div class="hint" id="stepline">шаг 0</div>
+</div>
+
+<div id="cams" class="panel">
+  <div class="hint" style="padding:0 4px 2px">камера</div>
+  <button data-cam="orbit" class="on">орбита вокруг боя</button>
+  <button data-cam="follow">от первого лица ИИ</button>
+  <button data-cam="top">вид сверху</button>
+  <button data-cam="free">свободная (мышь)</button>
+</div>
+
+<div id="hud" class="panel">
+  <div class="fighter">
+    <div class="name ai"><span id="aiName">НЕЙРОСЕТЬ</span><span id="aiHp">20.0</span></div>
+    <div class="bar hp" id="aiHpBar"><i></i></div>
+    <div class="bar abs" id="aiAbsBar"><i></i></div>
+    <div class="bar cd" id="aiCdBar"><i></i></div>
+    <div class="tags" id="aiTags"></div>
+    <div class="meta" id="aiMeta"></div>
+  </div>
+  <div class="fighter">
+    <div class="name enemy"><span id="enName">ПРОФИ</span><span id="enHp">20.0</span></div>
+    <div class="bar hp" id="enHpBar"><i></i></div>
+    <div class="bar abs" id="enAbsBar"><i></i></div>
+    <div class="bar cd" id="enCdBar"><i></i></div>
+    <div class="tags" id="enTags"></div>
+    <div class="meta" id="enMeta"></div>
+  </div>
+</div>
+
+<div id="log" class="panel"></div>
+
+<div id="controls" class="panel">
+  <button id="btnPause">пауза</button>
+  <button id="btnStep">шаг</button>
+  <button id="btnSlow">×0.5</button>
+  <button id="btnSpeed">×2</button>
+  <button id="btnReset">новый бой</button>
+</div>
+
+<div id="banner"></div>
+
+<script type="importmap">
+{ "imports": { "three": "/vendor/three.module.min.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------------------------------------------------------------- config
+const ARENA_HALF = 9.2;
+const COLORS = {
+  ai: 0x4ac8ff, enemy: 0xff6b6b, floor: 0x4f7a4a, floorAlt: 0x5b8a55,
+  wall: 0x8a8f96, barrier: 0xb59a5a, obsidian: 0x2a2338, water: 0x2f6fc4,
+  lava: 0xd8531b, web: 0xdfe6ef, crystal: 0xd94ff0, fire: 0xff9a3c,
+};
+const SPEEDS = [0.5, 1, 2];
+let speedIdx = 1;
+
+// ---------------------------------------------------------------- scene
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b1018);
+scene.fog = new THREE.Fog(0x0b1018, 34, 74);
+
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 300);
+
+// lighting
+scene.add(new THREE.HemisphereLight(0x9fc6ff, 0x2a3a2a, 0.85));
+const sun = new THREE.DirectionalLight(0xfff2d8, 1.5);
+sun.position.set(16, 26, 12);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+const sc = sun.shadow.camera;
+sc.left = -18; sc.right = 18; sc.top = 18; sc.bottom = -18; sc.near = 1; sc.far = 80;
+scene.add(sun);
+const rim = new THREE.DirectionalLight(0x5f8fd0, 0.5);
+rim.position.set(-14, 10, -16);
+scene.add(rim);
+
+// ---------------------------------------------------------------- materials
+const M = {
+  floor: new THREE.MeshStandardMaterial({ color: 0x4a7448, roughness: .95 }),
+  floorLine: new THREE.MeshStandardMaterial({ color: 0x3d6139, roughness: 1 }),
+  wall: new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: .8 }),
+  barrier: new THREE.MeshStandardMaterial({ color: 0xb59a5a, roughness: .7 }),
+  obsidian: new THREE.MeshStandardMaterial({ color: 0x2a2338, roughness: .35, metalness: .35 }),
+  water: new THREE.MeshStandardMaterial({ color: 0x2f6fc4, roughness: .15, transparent: true, opacity: .8 }),
+  lava: new THREE.MeshStandardMaterial({ color: 0xd8531b, emissive: 0x8c2f00, emissiveIntensity: 1.4 }),
+  web: new THREE.MeshStandardMaterial({ color: 0xe8eef7, transparent: true, opacity: .55 }),
+  crystal: new THREE.MeshStandardMaterial({ color: 0xd94ff0, emissive: 0xa020c0, emissiveIntensity: 1.7,
+    roughness: .15, metalness: .1 }),
+  skinAi: new THREE.MeshStandardMaterial({ color: 0x3fb3e8, roughness: .55 }),
+  skinEnemy: new THREE.MeshStandardMaterial({ color: 0xe25d5d, roughness: .55 }),
+  armorIron: new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: .35, metalness: .85 }),
+  armorDiamond: new THREE.MeshStandardMaterial({ color: 0x63d9c8, roughness: .25, metalness: .75 }),
+  armorNone: new THREE.MeshStandardMaterial({ color: 0x3a4453, roughness: .9 }),
+  armorGold: new THREE.MeshStandardMaterial({ color: 0xe8c25a, roughness: .3, metalness: .8 }),
+  armorLeather: new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: .85 }),
+  weapon: new THREE.MeshStandardMaterial({ color: 0xcfd7e3, roughness: .3, metalness: .9 }),
+  weaponWood: new THREE.MeshStandardMaterial({ color: 0x8a6134, roughness: .8 }),
+  gold: new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0x6b4a00, emissiveIntensity: .6 }),
+  shield: new THREE.MeshStandardMaterial({ color: 0x9fd0ff, transparent: true, opacity: .55,
+    side: THREE.DoubleSide, emissive: 0x2a5f8f, emissiveIntensity: .8 }),
+  cage: new THREE.MeshStandardMaterial({ color: 0x7b5cc4, transparent: true, opacity: .75,
+    emissive: 0x4a2f8f, emissiveIntensity: .7 }),
+  shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .28 }),
+  buff: new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, opacity: .5 }),
+};
+
+// ---------------------------------------------------------------- arena floor
+const floorGroup = new THREE.Group();
+scene.add(floorGroup);
+
+// grass tiles for a Minecraft-ish look
+const tile = new THREE.BoxGeometry(1, 0.5, 1);
+const tilesX = Math.ceil(2 * ARENA_HALF) + 4;
+for (let i = 0; i < tilesX; i++) {
+  for (let j = 0; j < tilesX; j++) {
+    const x = -ARENA_HALF - 2 + i + 0.5;
+    const z = -ARENA_HALF - 2 + j + 0.5;
+    const m = (i + j) % 2 === 0 ? M.floor : M.floorLine;
+    const t = new THREE.Mesh(tile, m);
+    t.position.set(x, -0.25, z);
+    t.receiveShadow = true;
+    floorGroup.add(t);
+  }
+}
+// arena boundary frame
+const frameGeo = new THREE.BoxGeometry(2 * ARENA_HALF + 0.4, 0.35, 0.35);
+for (const [x, z, rot] of [[0, -ARENA_HALF, 0], [0, ARENA_HALF, 0],
+                           [-ARENA_HALF, 0, Math.PI / 2], [ARENA_HALF, 0, Math.PI / 2]]) {
+  const f = new THREE.Mesh(frameGeo, M.obsidian);
+  f.position.set(x, 0.18, z);
+  f.rotation.y = rot;
+  f.castShadow = true;
+  scene.add(f);
+}
+
+// hills: soft height field discs
+const hillGroup = new THREE.Group();
+scene.add(hillGroup);
+
+// static terrain: walls (blocks) and pits (water)
+const wallGroup = new THREE.Group(); scene.add(wallGroup);
+const pitGroup = new THREE.Group(); scene.add(pitGroup);
+const wallGeo = new THREE.BoxGeometry(1.2, 1.3, 1.2);
+const pitGeo = new THREE.CylinderGeometry(1, 1, 0.12, 22);
+
+// dynamic obstacles (barricades)
+const barrierGroup = new THREE.Group(); scene.add(barrierGroup);
+const barrierGeo = new THREE.BoxGeometry(1.1, 1.7, 1.1);
+const barrierMap = new Map();   // index -> mesh
+
+// effects
+const fxGroup = new THREE.Group(); scene.add(fxGroup);
+const fxList = [];              // {mesh, ttl, kind}
+
+// ---------------------------------------------------------------- fighters
+function buildFighter(colorMat) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.31, 0.72, 6, 12), colorMat);
+  body.position.y = 0.98; body.castShadow = true;
+  g.add(body);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.52, 0.52), colorMat);
+  head.position.y = 1.72; head.castShadow = true;
+  g.add(head);
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.12, 0.06),
+    new THREE.MeshStandardMaterial({ color: 0x0d1522, roughness: .2 }));
+  visor.position.set(0, 1.76, 0.27);
+  g.add(visor);
+  for (const side of [-1, 1]) {
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.42, 4, 8), colorMat);
+    arm.position.set(side * 0.42, 1.28, 0); arm.castShadow = true;
+    g.add(arm);
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.5, 4, 8), colorMat);
+    leg.position.set(side * 0.17, 0.38, 0); leg.castShadow = true;
+    g.add(leg);
+  }
+  // armour plates
+  const armor = new THREE.Group();
+  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.62, 0.58), M.armorIron);
+  chest.position.y = 1.22; chest.castShadow = true;
+  armor.add(chest);
+  const helm = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.26, 0.58), M.armorIron);
+  helm.position.y = 1.86; helm.castShadow = true;
+  armor.add(helm);
+  g.add(armor);
+  // weapon in the right hand
+  const weapon = new THREE.Group();
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.3, 6), M.weaponWood);
+  weapon.add(grip);
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 0.16), M.weapon);
+  blade.position.y = 0.55;
+  weapon.add(blade);
+  weapon.position.set(0.5, 1.2, 0.18);
+  weapon.rotation.z = -0.35;
+  g.add(weapon);
+  // shield
+  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.72, 0.62), M.shield);
+  shield.position.set(-0.56, 1.22, 0.1);
+  shield.visible = false;
+  g.add(shield);
+  // cage
+  const cage = new THREE.Group();
+  for (const [x, z, w, d] of [[0, 0.85, 2.0, 0.2], [0, -0.85, 2.0, 0.2],
+                              [0.85, 0, 0.2, 2.0], [-0.85, 0, 0.2, 2.0]]) {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 2.2, d), M.cage);
+    wall.position.set(x, 1.1, z);
+    cage.add(wall);
+  }
+  cage.visible = false;
+  g.add(cage);
+  // hand glow (buff)
+  const aura = new THREE.Mesh(new THREE.SphereGeometry(0.62, 14, 10), M.buff);
+  aura.position.y = 1.0; aura.visible = false;
+  g.add(aura);
+  // blob shadow
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.6, 20), M.shadow);
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.02;
+  g.add(shadow);
+  return { group: g, body, armor, weapon, shield, cage, aura, armorMats: { chest, helm } };
+}
+
+const ai = buildFighter(M.skinAi);
+const enemy = buildFighter(M.skinEnemy);
+scene.add(ai.group, enemy.group);
+
+const armorMatFor = (red) => {
+  if (red >= 0.66) return M.armorDiamond;
+  if (red >= 0.5) return M.armorIron;
+  if (red >= 0.3) return M.armorGold;
+  if (red > 0.0) return M.armorLeather;
+  return M.armorNone;
+};
+
+// ---------------------------------------------------------------- state & fetch
+let state = null;
+let prevAi = null, prevEnemy = null;
+let live = true;
+let cameraMode = 'orbit';
+let orbitT = 0;
+let shake = 0;
+let bannerTimer = 0;
+const clock = new THREE.Clock();
+
+const dom = (id) => document.getElementById(id);
+
+async function poll() {
+  try {
+    const r = await fetch('/api/state', { cache: 'no-store' });
+    const d = await r.json();
+    applyState(d);
+  } catch (e) {
+    dom('sub').textContent = 'нет связи с ареной — переподключаюсь…';
+  }
+}
+
+function applyState(d) {
+  state = d.state;
+  dom('sub').textContent = d.subtitle || '';
+  dom('stepline').textContent = `шаг ${state.step}`;
+  dom('scoreline').textContent = `${d.score.wins} : ${d.score.losses}` + (d.score.draws ? ` (${d.score.draws} н.)` : '');
+  // log
+  const log = dom('log');
+  log.innerHTML = '';
+  for (const line of state.log.slice(-6)) {
+    const el = document.createElement('div');
+    el.textContent = line;
+    log.appendChild(el);
+  }
+  // hud
+  updateSide('ai', state.ai);
+  updateSide('en', state.enemy);
+  // banner
+  if (d.result) {
+    const b = dom('banner');
+    b.textContent = d.result;
+    b.style.display = 'block';
+    b.style.borderColor = d.result.includes('ПОБЕДА') ? '#46d18a' : '#ff6b6b';
+    b.style.color = d.result.includes('ПОБЕДА') ? '#8dffb8' : '#ff9a9a';
+    bannerTimer = 1.6;
+  }
+  // damage shake / flashes come from diffs
+  if (prevAi && state.ai.hp < prevAi.hp - 0.05) shake = Math.min(0.5, shake + 0.22);
+  if (prevEnemy && state.enemy.hp < prevEnemy.hp - 0.05) {
+    spawnHit(state.enemy.x, state.enemy.z, d.alive !== false);
+  }
+  prevAi = { hp: state.ai.hp };
+  prevEnemy = { hp: state.enemy.hp };
+  rebuildBarriers();
+  rebuildWalls();
+}
+
+function updateSide(prefix, s) {
+  const hp = Math.max(0, s.hp + s.abs) / 20;
+  const hpBar = dom(`${prefix}HpBar`);
+  hpBar.firstElementChild.style.width = `${Math.max(0, hp) * 100}%`;
+  hpBar.classList.toggle('low', hp < 0.4);
+  dom(`${prefix}Hp`).textContent = (s.hp + s.abs).toFixed(1);
+  dom(`${prefix}AbsBar`).firstElementChild.style.width = `${Math.min(1, s.abs / 8) * 100}%`;
+  const cd = 1 - Math.min(1, s.cooldown / Math.max(s.cd_max, 1e-3));
+  dom(`${prefix}CdBar`).firstElementChild.style.width = `${cd * 100}%`;
+  const tags = [];
+  if (s.shield) tags.push(['щит', false]);
+  if (s.cage > 0) tags.push([`клетка ${s.cage.toFixed(1)}с`, true]);
+  if (s.combo > 0) tags.push([`комбо x${s.combo}`, true]);
+  if (s.stun > 0) tags.push(['стан', true]);
+  if (s.buff > 0) tags.push(['бафф', false]);
+  if (s.web > 0) tags.push(['паутина', true]);
+  if (s.lava > 0) tags.push(['лава', true]);
+  if (s.fire > 0) tags.push(['горит', true]);
+  if (s.pillar > 0) tags.push(['на блоке', false]);
+  if (s.ranged_charge > 0) tags.push(['натягивает лук', false]);
+  const box = dom(`${prefix}Tags`);
+  box.innerHTML = '';
+  for (const [t, hot] of tags) {
+    const el = document.createElement('span');
+    el.className = 'tag' + (hot ? ' hot' : '');
+    el.textContent = t;
+    box.appendChild(el);
+  }
+  dom(`${prefix}Meta`).textContent =
+    `${s.weapon} · урон ${s.damage.toFixed(1)} · броня ${Math.round(s.armor * 100)}% · ` +
+    `крист ${s.crystals} · обсид ${s.obsidian} · хил ${s.splashes} · перл ${s.pearls}`;
+}
+
+function rebuildBarriers() {
+  if (!state) return;
+  const seen = new Set();
+  state.obstacles.forEach((o, i) => {
+    seen.add(i);
+    let mesh = barrierMap.get(i);
+    if (!mesh) {
+      mesh = new THREE.Mesh(barrierGeo, M.barrier);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      barrierGroup.add(mesh);
+      barrierMap.set(i, mesh);
+    }
+    mesh.position.set(o[0], 0.85, o[1]);
+    mesh.userData.ttl = o[2];
+  });
+  for (const [i, mesh] of barrierMap) {
+    if (!seen.has(i)) {
+      barrierGroup.remove(mesh);
+      barrierMap.delete(i);
+    }
+  }
+}
+
+function rebuildWalls() {
+  wallGroup.clear();
+  pitGroup.clear();
+  hillGroup.clear();
+  const hills = state ? state.hills : [];
+  for (const [cx, cz, r, h] of hills) {
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.02, Math.max(0.15, h * 2.2), 26),
+      new THREE.MeshStandardMaterial({ color: 0x57804f, roughness: .95 }));
+    disc.position.set(cx, h * 1.1 - 0.05, cz);
+    disc.receiveShadow = true; disc.castShadow = true;
+    hillGroup.add(disc);
+  }
+  for (const [wx, wz] of (state ? state.walls : [])) {
+    const b = new THREE.Mesh(wallGeo, M.wall);
+    const b2 = new THREE.Mesh(wallGeo, M.wall);
+    b.position.set(wx, 0.65, wz); b.castShadow = true; b.receiveShadow = true;
+    b2.position.set(wx, 1.95, wz); b.castShadow = true;
+    wallGroup.add(b, b2);
+  }
+  for (const [px, pz, pr] of (state ? state.pits : [])) {
+    const p = new THREE.Mesh(pitGeo, M.water);
+    p.scale.set(pr, 1, pr);
+    p.position.set(px, 0.03, pz);
+    pitGroup.add(p);
+  }
+}
+
+// ---------------------------------------------------------------- effects
+function spawnBlast(x, z, r) {
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.4, r, 26),
+    new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: .85,
+      side: THREE.DoubleSide }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(x, 0.08, z);
+  fxGroup.add(ring);
+  fxList.push({ mesh: ring, ttl: 0.6, kind: 'blast' });
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xffe0a0, transparent: true, opacity: .95 }));
+  core.position.set(x, 0.9, z);
+  fxGroup.add(core);
+  fxList.push({ mesh: core, ttl: 0.5, kind: 'core' });
+  shake = Math.min(0.9, shake + 0.5);
+}
+
+function spawnHit(x, z) {
+  const sp = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffe27a, transparent: true, opacity: .95 }));
+  sp.position.set(x, 1.15, z);
+  fxGroup.add(sp);
+  fxList.push({ mesh: sp, ttl: 0.25, kind: 'hit' });
+}
+
+function spawnCrystal(x, z) {
+  const parts = [];
+  for (let i = 0; i < 8; i++) {
+    const shard = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.8, 5), M.crystal);
+    const a = (i / 8) * Math.PI * 2;
+    shard.position.set(x, 0.5, z);
+    shard.userData.dir = new THREE.Vector3(Math.cos(a), 1.4, Math.sin(a));
+    fxGroup.add(shard);
+    parts.push(shard);
+  }
+  fxList.push({ mesh: parts, ttl: 0.7, kind: 'shards', born: 0 });
+}
+
+function updateFx(dt) {
+  for (let i = fxList.length - 1; i >= 0; i--) {
+    const fx = fxList[i];
+    fx.ttl -= dt;
+    const meshes = Array.isArray(fx.mesh) ? fx.mesh : [fx.mesh];
+    if (fx.kind === 'shards') meshes.forEach((m) => {
+      m.position.addScaledVector(m.userData.dir, dt);
+      m.rotation.x += dt * 6;
+    });
+    for (const m of meshes) {
+      if (!m.material) continue;
+      m.material.opacity = Math.max(0, fx.ttl * 1.6);
+      if (fx.kind === 'blast') m.scale.setScalar(1 + (0.6 - fx.ttl) * 2.2);
+    }
+    if (fx.ttl <= 0) {
+      meshes.forEach((m) => fxGroup.remove(m));
+      fxList.splice(i, 1);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- camera rigs
+const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
+function updateCamera(dt) {
+  if (!state) return;
+  const ax = state.ai.x, az = state.ai.z, ex = state.enemy.x, ez = state.enemy.z;
+  const midX = (ax + ex) / 2, midZ = (az + ez) / 2;
+  const dist = Math.hypot(ax - ex, az - ez);
+  const target = new THREE.Vector3(midX, 1.4, midZ);
+  if (cameraMode === 'orbit') {
+    orbitT += dt * 0.22;
+    const r = Math.max(7.5, Math.min(16, dist * 1.9 + 5));
+    camera.position.set(midX + Math.sin(orbitT) * r, 6.4 + Math.sin(orbitT * 0.6) * 1.4,
+                        midZ + Math.cos(orbitT) * r);
+    camera.lookAt(target);
+  } else if (cameraMode === 'follow') {
+    // first person behind the AI, facing the enemy
+    const dx = ex - ax, dz = ez - az;
+    const len = Math.max(0.001, Math.hypot(dx, dz));
+    const back = 1.15;
+    camera.position.set(ax - (dx / len) * back, 1.95, az - (dz / len) * back);
+    camera.lookAt(ex, 1.5, ez);
+  } else if (cameraMode === 'top') {
+    camera.position.set(midX, 24 + dist * 0.6, midZ + 3);
+    camera.lookAt(midX, 0, midZ);
+  }
+  if (shake > 0.001) {
+    camera.position.x += (Math.random() - 0.5) * shake;
+    camera.position.y += (Math.random() - 0.5) * shake;
+    shake *= Math.pow(0.02, dt);
+  }
+}
+
+// free camera (mouse orbit)
+let freeTheta = 0.6, freePhi = 0.95, freeR = 16;
+const pointers = new Map();
+renderer.domElement.addEventListener('pointerdown', (e) => pointers.set(e.pointerId, e));
+renderer.domElement.addEventListener('pointerup', (e) => pointers.delete(e.pointerId));
+renderer.domElement.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p || cameraMode !== 'free') return;
+  freeTheta -= (e.clientX - p.clientX) * 0.006;
+  freePhi = Math.max(0.15, Math.min(1.45, freePhi - (e.clientY - p.clientY) * 0.005));
+  pointers.set(e.pointerId, e);
+});
+renderer.domElement.addEventListener('wheel', (e) => {
+  freeR = Math.max(5, Math.min(40, freeR + e.deltaY * 0.02));
+}, { passive: true });
+
+function applyFreeCamera() {
+  if (cameraMode !== 'free' || !state) return;
+  const midX = (state.ai.x + state.enemy.x) / 2, midZ = (state.ai.z + state.enemy.z) / 2;
+  camera.position.set(midX + Math.cos(freeTheta) * Math.cos(freePhi) * freeR,
+                      Math.sin(freePhi) * freeR + 1.0,
+                      midZ + Math.sin(freeTheta) * Math.cos(freePhi) * freeR);
+  camera.lookAt(midX, 1.2, midZ);
+}
+
+// ---------------------------------------------------------------- animation
+let animClock = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(0.05, clock.getDelta());
+  animClock += dt;
+  if (state) {
+    // smooth interpolation of fighter transforms
+    const lerpTo = (obj, x, z, y = 0, rate = 14) => {
+      obj.position.x += (x - obj.position.x) * Math.min(1, dt * rate);
+      obj.position.z += (z - obj.position.z) * Math.min(1, dt * rate);
+      obj.position.y += (y - obj.position.y) * Math.min(1, dt * rate);
+    };
+    lerpTo(ai.group, state.ai.x, state.ai.z, state.ai.pillar > 0 ? 1.0 : 0.0);
+    lerpTo(enemy.group, state.enemy.x, state.enemy.z, state.enemy.pillar > 0 ? 1.0 : 0.0);
+    const face = (g, tx, tz) => {
+      const dx = tx - g.position.x, dz = tz - g.position.z;
+      if (Math.hypot(dx, dz) < 0.05) return;
+      g.rotation.y = Math.atan2(dx, dz);
+    };
+    face(ai.group, state.enemy.x, state.enemy.z);
+    face(enemy.group, state.ai.x, state.ai.z);
+    // idle bob + hit reaction
+    ai.group.position.y += Math.sin(animClock * 6) * 0.012;
+    enemy.group.position.y += Math.sin(animClock * 6 + 1.7) * 0.012;
+    const swing = (f, s) => {
+      const ready = 1 - Math.min(1, s.cooldown / Math.max(s.cd_max, 1e-3));
+      f.weapon.position.y = 1.2 + ready * 0.12 + Math.sin(animClock * 9) * 0.03;
+      f.weapon.rotation.x = -0.2 - (1 - ready) * 0.5;
+    };
+    swing(ai, state.ai);
+    swing(enemy, state.enemy);
+    for (const [f, s] of [[ai, state.ai], [enemy, state.enemy]]) {
+      f.shield.visible = !!s.shield;
+      f.cage.visible = s.cage > 0;
+      f.aura.visible = s.buff > 0;
+      const mat = armorMatFor(s.armor);
+      f.armorMats.chest.material = mat;
+      f.armorMats.helm.material = mat;
+      f.armor.visible = s.armor > 0.01;
+    }
+    updateCamera(dt);
+    applyFreeCamera();
+    updateFx(dt);
+  }
+  if (bannerTimer > 0) {
+    bannerTimer -= dt;
+    if (bannerTimer <= 0) dom('banner').style.display = 'none';
+  }
+  renderer.render(scene, camera);
+}
+
+function onResize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', onResize);
+
+// ---------------------------------------------------------------- controls
+const post = (path) => fetch(path, { method: 'POST' }).then((r) => r.json()).catch(() => {});
+dom('btnPause').onclick = async () => {
+  const r = await post('/api/toggle');
+  live = !!r.live;
+  dom('btnPause').textContent = live ? 'пауза' : 'продолжить';
+  dom('btnPause').classList.toggle('on', !live);
+};
+dom('btnStep').onclick = () => post('/api/tick').then(poll);
+dom('btnReset').onclick = () => post('/api/reset').then(poll);
+dom('btnSlow').onclick = () => {
+  speedIdx = Math.max(0, speedIdx - 1);
+  post(`/api/speed?value=${SPEEDS[speedIdx]}`);
+  dom('btnSpeed').textContent = `×${SPEEDS[speedIdx]}`;
+};
+dom('btnSpeed').onclick = () => {
+  speedIdx = Math.min(SPEEDS.length - 1, speedIdx + 1);
+  post(`/api/speed?value=${SPEEDS[speedIdx]}`);
+  dom('btnSpeed').textContent = `×${SPEEDS[speedIdx]}`;
+};
+document.querySelectorAll('#cams button').forEach((b) => {
+  b.onclick = () => {
+    cameraMode = b.dataset.cam === 'free' ? 'free' : b.dataset.cam;
+    document.querySelectorAll('#cams button').forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+  };
+});
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); dom('btnStep').click(); }
+  if (e.key === 'p') dom('btnPause').click();
+});
+
+onResize();
+animate();
+poll();
+setInterval(poll, 200);
+</script>
+</body>
+</html>
