@@ -13,7 +13,8 @@ from pathlib import Path
 import numpy as np
 from stable_baselines3 import PPO
 
-from env.pro_vec_env import OBS_DIM, TERRAIN_OBS_DIM, TECHNIQUES, ProPvPEnv
+from env.pro_vec_env import (EXTRA_OBS_DIM, OBS_DIM, TERRAIN_OBS_DIM, TECHNIQUES,
+                             ProPvPEnv)
 
 
 def parse_args() -> argparse.Namespace:
@@ -24,6 +25,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--terrain-mix", type=float, default=0.0,
                     help="share (0..1) of evaluation fights using randomized hard terrain")
     p.add_argument("--stochastic", action="store_true")
+    p.add_argument("--unfair", action="store_true",
+                   help="evaluate on the legacy privileged-opponent arena")
+    p.add_argument("--stream", action="store_true",
+                   help="do not reseed the arena for every episode (matches training)")
     p.add_argument("--seed", type=int, default=777)
     p.add_argument("--quiet", action="store_true")
     return p.parse_args()
@@ -35,17 +40,22 @@ def main() -> None:
         raise SystemExit("--terrain-mix must be between 0 and 1")
     model = PPO.load(str(Path(args.model).with_suffix("")), device="cpu")
     obs_shape = tuple(model.observation_space.shape)
-    if obs_shape not in ((OBS_DIM,), (TERRAIN_OBS_DIM,)):
+    if obs_shape not in ((OBS_DIM,), (TERRAIN_OBS_DIM,),
+                         (OBS_DIM + EXTRA_OBS_DIM,),
+                         (TERRAIN_OBS_DIM + EXTRA_OBS_DIM,)):
         raise SystemExit(f"Unsupported model observation shape: {obs_shape}")
     if int(model.action_space.n) != 30:
         raise SystemExit(f"Expected Discrete(30), got {model.action_space}")
-    terrain_obs = obs_shape == (TERRAIN_OBS_DIM,)
+    extra_obs = obs_shape[0] in (OBS_DIM + EXTRA_OBS_DIM, TERRAIN_OBS_DIM + EXTRA_OBS_DIM)
+    terrain_obs = obs_shape[0] in (TERRAIN_OBS_DIM, TERRAIN_OBS_DIM + EXTRA_OBS_DIM)
     if args.terrain_mix > 0.0 and not terrain_obs:
         print("Warning: legacy checkpoint has no terrain sensors; evaluating it blind on hard terrain")
-    env = ProPvPEnv(seed=args.seed, terrain_mix=args.terrain_mix, terrain_obs=terrain_obs)
+    env = ProPvPEnv(seed=args.seed, terrain_mix=args.terrain_mix, terrain_obs=terrain_obs,
+                    fair=not args.unfair, extra_obs=extra_obs)
     env.core.set_enemy_skill(args.skill)
     print(f"Loaded {args.model} | obs={obs_shape} actions={model.action_space.n} "
-          f"| opponent skill={args.skill} terrain_mix={args.terrain_mix}")
+          f"| opponent skill={args.skill} terrain_mix={args.terrain_mix} "
+          f"| fair={not args.unfair} stream={args.stream}")
 
     wins = losses = draws = 0
     totals: dict[str, int] = {}
@@ -53,7 +63,11 @@ def main() -> None:
     blocked_steps = pit_steps = 0
     rewards, lengths = [], []
     for ep in range(1, args.episodes + 1):
-        obs, info = env.reset(seed=args.seed + ep)
+        if args.stream:
+            env.core.reset()
+            obs = env.core._obs()[0]
+        else:
+            obs, info = env.reset(seed=args.seed + ep)
         done = False
         ep_rew, steps = 0.0, 0
         used: dict[str, int] = {}

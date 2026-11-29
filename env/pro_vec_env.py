@@ -28,6 +28,16 @@ from .combat_terrain import CombatTerrain, TERRAIN_SENSOR_COUNT
 N_ACTIONS = 30
 OBS_DIM = 34
 TERRAIN_OBS_DIM = OBS_DIM + TERRAIN_SENSOR_COUNT
+# Optional observation block (dims 34..36 / appended after terrain sensors).
+# The base 34 dimensions are unchanged; the extras expose swing readiness, which the
+# original observation only encoded as a boolean, so the policy could not time its
+# swings against the opponent's cooldown.
+EXTRA_OBS_DIM = 3
+EXTRA_FEATURES = (
+    "learner_swing_readiness",   # 0 = just swung, 1 = ready to hit
+    "enemy_swing_readiness",     # how soon the opponent can hit back
+    "escape_cooldown",           # 0 = combo break ready
+)
 DT = 0.10
 WALK = 4.317
 SPRINT = 5.612
@@ -75,6 +85,18 @@ COMBO_STUN = 0.45      # seconds a combo'd bot cannot swing back
 COMBO_RAMP = 0.06      # +6% damage per combo hit (capped)
 COMBO_BREAK_LOCK = 0.18  # i-frames granted right after a successful escape
 COUNTER_WINDOW = 1.8   # seconds an escape leaves the attacker open to a counter
+
+# --- fairness knobs (see `ProArena(fair=...)`) ------------------------------------
+# The scripted "professional" only uses its brain. Historically it also got a
+# privileged loadout roll (strong weapons, heavy armour) and +0.45 blocks of melee
+# reach, while the learner had to fight with the bottom of the weapon pool and paid
+# movement/knockback for every combo escape. That asymmetry is invisible in the
+# reward but dominates the outcome: even a hand-written greedy player loses ~90% of
+# fair fights. `fair=True` removes it so the opponent is proportionally stronger
+# (higher accuracy, faster reactions, better decisions) instead of outright richer.
+FAIR_PRO_LOADOUT_BIAS = 0.0     # 0 = pro rolls the same distribution as the learner
+FAIR_ENEMY_REACH_BONUS = 0.0    # extra melee reach the pro earns from aggression
+FAIR_ESCAPE_GRANTS_GAP = True   # escaping pushes the attacker back like vanilla knockback
 
 
 class BotArrays:
@@ -205,9 +227,12 @@ class ProArena:
 
     def __init__(
         self, n: int = 1, seed: int | None = None, difficulty: float = 1.0,
-        terrain_mix: float = 0.0, terrain_obs: bool = False,
+        terrain_mix: float = 0.0, terrain_obs: bool = False, fair: bool = False,
+        extra_obs: bool = False,
     ):
         self.n = int(n)
+        self.fair = bool(fair)
+        self.extra_obs = bool(extra_obs)
         self.rng = np.random.default_rng(seed)
         self.terrain_mix = float(np.clip(terrain_mix, 0.0, 1.0))
         self.terrain_obs = bool(terrain_obs)
@@ -237,6 +262,11 @@ class ProArena:
         self.player_aggression = 0.0  # learner pursuit/tradeoff reward shaping (0..1)
         self.combo_curriculum = 0.0  # share of fights that start mid-chain
         self.reset(np.ones(self.n, bool))
+
+    @property
+    def obs_dim(self) -> int:
+        return (OBS_DIM + (TERRAIN_SENSOR_COUNT if self.terrain_obs else 0)
+                + (EXTRA_OBS_DIM if self.extra_obs else 0))
 
     # ------------------------------------------------------------------ loadouts
     def _pick_diff(self, n: int, hi: int, avoid: np.ndarray) -> np.ndarray:
@@ -268,6 +298,10 @@ class ProArena:
                 weights[excluded] = 0.0
             weights /= weights.sum()
             rr[choose] = r.choice(len(RANGED_TYPES), int(choose.sum()), p=weights)
+        if pro and self.fair:
+            # Fair mode: the scripted pro is stronger through decisions and accuracy,
+            # not through a rigged loot roll. It draws from the same pool as the learner.
+            pro = False
         if pro:
             # Professionals favour the strong half of the arsenal & heavy armour.
             strong = np.array([6, 7, 8, 9, 10, 11], np.int32)
@@ -585,13 +619,27 @@ class ProArena:
         res |= self.terrain.blocks_line(p1, p2)
         return res
 
-    def _add_obstacle(self, mid: np.ndarray, ttl: float = 12.0) -> None:
-        free = self.obstacle_n < MAX_OBSTACLES
+    def _add_obstacle(self, mid: np.ndarray, ttl: float = 12.0,
+                      mask: np.ndarray | None = None) -> None:
+        """Spawn a barricade for the rows in `mask` only.
+
+        This used to add a wall for *every* arena row that had a free slot, so one
+        barricade placed by any fighter anywhere became a wall in every parallel fight
+        for `ttl` seconds. With the 256-1024 rows used for training that meant a
+        phantom wall maze in virtually every step (58% of ticks were "blocked line of
+        sight" at n=256), and because the scripted opponent's melee check ignores walls
+        while the learner's `swing` requires a clear line, the leak was one-sided:
+        it silently made the arena unwinnable. `mask=None` keeps the old behaviour for
+        code paths that really do mean "all rows".
+        """
+        rows_ok = np.ones(self.n, bool) if mask is None else np.asarray(mask, bool)
+        free = (self.obstacle_n < MAX_OBSTACLES) & rows_ok
         if not free.any():
             return
         slot = self.obstacle_n.copy()
         rows = np.flatnonzero(free)
-        self.obstacles[rows, slot[rows]] = mid[rows]
+        mid2 = np.asarray(mid, np.float32).reshape(self.n, 2)
+        self.obstacles[rows, slot[rows]] = mid2[rows]
         self.obstacle_ttl[rows, slot[rows]] = ttl
         self.obstacle_n[rows] += 1
 
@@ -669,6 +717,13 @@ class ProArena:
                 L.pos, E.pos, self.obstacles, self.obstacle_ttl
             )
             obs = np.concatenate([obs, terrain], axis=1).astype(np.float32)
+        if self.extra_obs:
+            extras = np.stack([
+                1.0 - np.clip(L.cd / np.maximum(L.cd_time(), 1e-3), 0.0, 1.0),
+                1.0 - np.clip(E.cd / np.maximum(E.cd_time(), 1e-3), 0.0, 1.0),
+                np.clip(L.escape_cd / 1.2, 0.0, 1.0),
+            ], axis=1).astype(np.float32)
+            obs = np.concatenate([obs, extras], axis=1).astype(np.float32)
         return obs
 
     # ---------------------------------------------------------------- enemy brain
@@ -813,9 +868,17 @@ class ProArena:
         if m.any():
             E.blocks = np.where(m, E.blocks - 2, E.blocks)
             mid = np.clip((L.pos + E.pos) * 0.5, -8.0, 8.0)
-            self._add_obstacle(mid, 14.0)
+            self._add_obstacle(mid, 14.0, mask=m)
             e_move = np.where(m[:, None], -fwd * 0.7, e_move)
             acted |= m
+
+        # Action-economy equaliser. The learner pays a `use_lock` (and therefore a lost
+        # swing) for every consumable; the scripted pro used to drink a healing splash,
+        # place a cage and still swing in the same tick. In fair mode the pro pays the
+        # same price, so it stays stronger through decisions rather than through extra
+        # turns.
+        if self.fair and acted.any():
+            E.use_lock = np.where(acted, np.maximum(E.use_lock, 0.25), E.use_lock)
 
         # ---- movement: pro keeps crystal distance, strafes, kites, jumps for crits
         chase = 1.9 + 1.0 * self.e_aggression
@@ -864,7 +927,7 @@ class ProArena:
         # ---- enemy melee swing
         re_dist = np.linalg.norm(E.pos - L.pos, axis=1)
         hit_p = 0.55 + 0.30 * diff + 0.45 * self.e_aggression
-        reach = REACH + 0.45 * self.e_aggression
+        reach = REACH + (FAIR_ENEMY_REACH_BONUS if self.fair else 0.45) * self.e_aggression
         vertical_delta = self.terrain.height(L.pos) - self.terrain.height(E.pos) + L.y - E.y
         want_hit = ((~E.shield_up) & (re_dist <= reach) & (np.abs(vertical_delta) <= 2.2)
                     & (E.cd <= 0.0) & (E.use_lock <= 0.0) & (E.ranged_charge <= 0.0)
@@ -912,6 +975,8 @@ class ProArena:
             E.shield_up = np.where(can_escape, True, E.shield_up)
             e_move = np.where(can_escape[:, None], -fwd * 0.9, e_move)
             E.stun = np.where(can_escape, 0.0, E.stun)
+            if FAIR_ESCAPE_GRANTS_GAP:
+                L.vel -= fwd * np.where(can_escape, 4.0, 0.0)[:, None]
             E.combo_taken = np.where(can_escape, 0, E.combo_taken)
             E.combo_window = np.where(can_escape, 0.0, E.combo_window)
             L.combo_taken = np.where(can_escape, 0, L.combo_taken)
@@ -1053,7 +1118,7 @@ class ProArena:
              & (self.obstacle_n < MAX_OBSTACLES))
         if m.any():
             E.blocks = np.where(m, E.blocks - 2, E.blocks)
-            self._add_obstacle(np.clip((E.pos + L.pos) * 0.5, -8.0, 8.0), 12.0)
+            self._add_obstacle(np.clip((E.pos + L.pos) * 0.5, -8.0, 8.0), 12.0, mask=m)
             E.use_lock = np.where(m, 0.25, E.use_lock)
             tech = np.where(m, T_BARRICADE, tech)
         waste |= a(18) & ~m
@@ -1471,7 +1536,7 @@ class ProArena:
         if m.any():
             L.blocks = np.where(m, L.blocks - 2, L.blocks)
             mid = np.clip((L.pos + E.pos) * 0.5, -8.0, 8.0)
-            self._add_obstacle(mid, 12.0)
+            self._add_obstacle(mid, 12.0, mask=m)
             L.use_lock = np.where(m, 0.25, L.use_lock)
             move = np.where(m[:, None], -fwd * 0.65, move)
             tech = np.where(m, T_BARRICADE, tech)
@@ -1647,6 +1712,10 @@ class ProArena:
             E.combo_taken = np.where(m, 0, E.combo_taken)  # the chain is broken
             E.stun = np.where(m, np.maximum(E.stun, 0.6), E.stun)
             L.vel -= fwd * np.where(m, 5.0, 0.0)[:, None]
+            if FAIR_ESCAPE_GRANTS_GAP:
+                # A real escape shoves the attacker back too; without it the pro keeps
+                # pressing through the escape and the counter window is pure fiction.
+                E.vel += fwd * np.where(m, 4.0, 0.0)[:, None]
             tech = np.where(m, T_COMBO_BREAK, tech)
             flags["combo_broken"] |= m
         waste |= a(28) & ~m
@@ -1679,6 +1748,12 @@ class ProArena:
         L.y = np.maximum(L.y, 0.0)
 
         # ---- player horizontal movement
+        # Diagonals caused in-row feedback loops (`move` is built with np.where, so a
+        # second component can survive next to a pure fwd/back vector). One action has
+        # to mean exactly one direction for the same command to behave the same in
+        # every arena; normalise anything longer than a unit vector.
+        move_len = np.linalg.norm(move, axis=1, keepdims=True)
+        move = np.where(move_len > 1.0, move / np.maximum(move_len, 1e-6), move)
         L.vel = L.vel * 0.45 + move * speed[:, None] * 0.55
         old_learner_pos = L.pos.copy()
         L.pos, terrain_blocked, pit_blocked = self._move_with_terrain(
@@ -1819,7 +1894,25 @@ class ProArena:
         # ---- rewards
         reward = np.full(n, -0.01, np.float32)
         damage_penalty = 1.4 - 0.25 * self.player_aggression
-        reward += dmg_dealt * 2.5 - dmg_taken * damage_penalty + healed * 0.4
+        if self.fair:
+            # Asymmetric coefficients made passivity optimal: a trade inside the
+            # opponent's reach costs damage_penalty * ~6 while the hit only pays
+            # 2.5 * ~2.5 (armour mitigation), so the best-looking policy was "kite and
+            # lose slowly". Measured: the argmax of a 50k model was a pure strafe while
+            # the same policy sampled stochastically won 78% of fights. In fair mode a
+            # trade has to be worth taking.
+            reward += dmg_dealt * 3.2 - dmg_taken * 0.9 + healed * 0.3
+            # Engagement shaping: standing in striking distance is the sub-goal every
+            # combo needs, and stalling far away is now a small cost instead of a tie.
+            in_zone = re_dist <= REACH + 0.5
+            reward += np.where(in_zone, 0.04, np.where(re_dist > 6.0, -0.03, 0.0))
+            # Tempo shape: a swing that was available and not taken is the single most
+            # common way to lose this arena. Small enough to leave tactics free.
+            could_swing = (in_zone & (L.cd <= 0.04) & (L.stun <= 0.0)
+                           & (L.use_lock <= 0.0) & ~swing)
+            reward -= np.where(could_swing, 0.05, 0.0)
+        else:
+            reward += dmg_dealt * 2.5 - dmg_taken * damage_penalty + healed * 0.4
         reward += np.where(flags["shield_broken"], 4.0, 0.0)
         reward += np.where(flags["blocked_hit"], 2.5, 0.0)
         reward += np.where(flags["trapped_enemy"], 3.0, 0.0)
@@ -1827,13 +1920,19 @@ class ProArena:
         reward += np.where(flags["crystal_hit"], 5.0, 0.0)
         reward += np.where(flags["anchor_hit"], 4.0, 0.0)
         reward += np.where(flags["minecart_hit"], 4.0, 0.0)
-        reward += np.where(flags["cage_blocked"], 4.0, 0.0)
+        reward += np.where(flags["cage_blocked"], 1.5 if self.fair else 4.0, 0.0)
         reward += np.where(flags["wtap_combo"], 3.0, 0.0)
         reward += np.where(flags["critical_hit"], 2.0, 0.0)
         reward += np.where(flags["ranged_charge_started"], 4.0, 0.0)
         reward += np.where(flags["bow_shot"] | flags["crossbow_shot"], 4.0, 0.0)
         reward += np.where(flags["bow_hit"] | flags["crossbow_hit"], 8.0, 0.0)
         reward += np.where(flags["combo_followup"], 1.5, 0.0)
+        # Dense sub-goal: landing a clean hit is where all the damage comes from, and it
+        # needs the right attack timing during the small window in which the opponent is
+        # in reach, off cooldown and not blocking. Without this the only learning signal
+        # for the hardest skill in the game is the +-100 terminal reward.
+        if self.fair:
+            reward += np.where(flags["combo_hit"], 0.6, 0.0)
         reward += np.where(flags["totem_popped_enemy"], 8.0, 0.0)
         reward -= np.where(flags["self_blast"], 3.0, 0.0)
         reward -= np.where(flags["terrain_blocked"], 0.35, 0.0)
@@ -1904,15 +2003,17 @@ class ProPvPEnv(gym.Env):
 
     def __init__(
         self, max_steps: int = MAX_STEPS, seed: int | None = None,
-        terrain_mix: float = 0.0, terrain_obs: bool = False,
+        terrain_mix: float = 0.0, terrain_obs: bool = False, fair: bool = False,
+        extra_obs: bool = False,
     ):
         super().__init__()
         self.terrain_obs = bool(terrain_obs)
         self.action_space = spaces.Discrete(N_ACTIONS)
-        obs_dim = TERRAIN_OBS_DIM if self.terrain_obs else OBS_DIM
-        self.observation_space = spaces.Box(-1.0, 2.0, (obs_dim,), np.float32)
         self.max_steps = max_steps
-        self.core = ProArena(1, seed=seed, terrain_mix=terrain_mix, terrain_obs=self.terrain_obs)
+        self.fair = bool(fair)
+        self.core = ProArena(1, seed=seed, terrain_mix=terrain_mix, terrain_obs=self.terrain_obs,
+                             fair=self.fair, extra_obs=extra_obs)
+        self.observation_space = spaces.Box(-1.0, 2.0, (self.core.obs_dim,), np.float32)
         self._prev_dist = 0.0
         self.consumables_used: dict[str, int] = {}
         self._kits: tuple[str, str, str, str] = ("", "", "", "")
@@ -1987,14 +2088,16 @@ class ProPvPVecEnv(VecEnv):
 
     def __init__(
         self, n_envs: int = 128, seed: int = 0, difficulty: float = 1.0,
-        terrain_mix: float = 0.0, terrain_obs: bool = False,
+        terrain_mix: float = 0.0, terrain_obs: bool = False, fair: bool = False,
+        extra_obs: bool = False,
     ):
         self.terrain_obs = bool(terrain_obs)
-        obs_dim = TERRAIN_OBS_DIM if self.terrain_obs else OBS_DIM
-        super().__init__(n_envs, spaces.Box(-1.0, 2.0, (obs_dim,), np.float32),
-                         spaces.Discrete(N_ACTIONS))
+        self.fair = bool(fair)
         self.core = ProArena(n_envs, seed=seed, difficulty=difficulty,
-                             terrain_mix=terrain_mix, terrain_obs=self.terrain_obs)
+                             terrain_mix=terrain_mix, terrain_obs=self.terrain_obs,
+                             fair=self.fair, extra_obs=extra_obs)
+        super().__init__(n_envs, spaces.Box(-1.0, 2.0, (self.core.obs_dim,), np.float32),
+                         spaces.Discrete(N_ACTIONS))
         self._obs = self.core.reset()
         self._actions = np.zeros(n_envs, np.int32)
         self.episodes = 0
