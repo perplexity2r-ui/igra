@@ -142,7 +142,30 @@
   сближается). Это отдельное расхождение, которое осталось; оно задокументировано ниже,
   а не спрятано.
 
-## 5. Как воспроизвести
+## 5. Как посмотреть бой
+
+Новый скрипт-наблюдатель `watch_fight.py` (не игрок, а витрина):
+
+```bash
+# записать mp4: серия из 3 боёв против полного профи
+.venv/bin/python watch_fight.py --model models/pvp_fair_50k --serve 8110        # живая трансляция
+.venv/bin/python watch_fight.py --model models/pvp_fair_50k \\
+  --record videos/fair_50k_fight.mp4 --fights 3
+
+# прокручивать бой по шагам (для разбора тайминга)
+.venv/bin/python watch_fight.py --model models/pvp_fair_50k --serve 8110 --step-mode
+
+# сыграть самому против агента
+.venv/bin/python human_server.py --model models/pvp_fair_50k --port 8090
+```
+
+Что видно на экране: арена сверху, оба бойца с полосами HP, радиус удара и линия
+атаки, баррикады с таймером, зоны взрывов и вспышки попаданий, панели с оружием,
+броней, готовностью к удару, инвентарём и состояниями (щит, комбо, стан, клетка),
+лог боя и счёт серии. Записанный пример: `videos/fair_50k_fight.mp4` (3 боя,
+2W/1L/0D, 64 с) и кадр `videos/fair_50k_fight.png`.
+
+## 6. Как воспроизвести
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -159,7 +182,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
   --init models/pvp_ppo_combo_final.zip --sharpen-fights 8000 --out checkpoints/pvp_fair_50k
 ```
 
-## 6. Что осталось
+## 7. Что осталось
 
 1. Довести бюджет до 300k–1M боёв на этой же (теперь честной) арене.
 2. Разобраться с расхождением одиночной и батчевой арены при `n ≥ 64`.

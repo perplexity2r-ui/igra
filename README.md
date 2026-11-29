@@ -60,6 +60,18 @@ TNT-вагонетки, обсидиановые клетки, W-tap комбо,
 предыдущей модели; детерминированный argmax на батчевой арене — 27–42% в зависимости
 от сложности, сэмплирование — 69–74%. Полный разбор: [`REPORT_FAIR_50K.md`](REPORT_FAIR_50K.md).
 
+Посмотреть бой:
+
+```bash
+.venv/bin/python watch_fight.py --model models/pvp_fair_50k --serve 8110      # live в браузере
+.venv/bin/python watch_fight.py --model models/pvp_fair_50k \\
+  --record videos/fair_50k_fight.mp4 --fights 3                               # запись mp4
+.venv/bin/python human_server.py --model models/pvp_fair_50k --port 8090      # сыграть самому
+```
+
+`watch_fight.py` рисует арену сверху: HP, радиус и линия удара, баррикады, взрывы,
+готовность к удару, инвентарь, комбо-состояния и лог боя.
+
 ## Обучение
 
 ```bash
