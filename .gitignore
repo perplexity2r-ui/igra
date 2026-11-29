@@ -44,3 +44,6 @@ models/builder_6m/checkpoints/
 
 # Intentionally shipped PvP release artifact
 !mods/pvp/aipilot-1.16.5.jar
+
+# Fair-trainer checkpoints (models/pvp_fair_50k.zip is the tracked artifact)
+/checkpoints/
