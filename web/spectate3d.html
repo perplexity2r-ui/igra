@@ -127,6 +127,10 @@
 </script>
 <script type="module">
 import * as THREE from 'three';
+import {
+  buildFighter, setWeapon, setArmour, poseFighter, triggerSwing, triggerHurt,
+  spawnSwingArc, spawnDust, spawnDamageText, updateArtFx, makeLabel, ART_TEX,
+} from './arena3d-art.js';
 try {
 
 // ---------------------------------------------------------------- config
@@ -167,48 +171,38 @@ rim.position.set(-14, 10, -16);
 scene.add(rim);
 
 // ---------------------------------------------------------------- materials
+const texMat = (map, extra = {}) => new THREE.MeshLambertMaterial({ map, ...extra });
 const M = {
-  floor: new THREE.MeshStandardMaterial({ color: 0x4a7448, roughness: .95 }),
-  floorLine: new THREE.MeshStandardMaterial({ color: 0x3d6139, roughness: 1 }),
-  wall: new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: .8 }),
-  barrier: new THREE.MeshStandardMaterial({ color: 0xb59a5a, roughness: .7 }),
-  obsidian: new THREE.MeshStandardMaterial({ color: 0x2a2338, roughness: .35, metalness: .35 }),
-  water: new THREE.MeshStandardMaterial({ color: 0x2f6fc4, roughness: .15, transparent: true, opacity: .8 }),
-  lava: new THREE.MeshStandardMaterial({ color: 0xd8531b, emissive: 0x8c2f00, emissiveIntensity: 1.4 }),
-  web: new THREE.MeshStandardMaterial({ color: 0xe8eef7, transparent: true, opacity: .55 }),
-  crystal: new THREE.MeshStandardMaterial({ color: 0xd94ff0, emissive: 0xa020c0, emissiveIntensity: 1.7,
-    roughness: .15, metalness: .1 }),
-  skinAi: new THREE.MeshStandardMaterial({ color: 0x3fb3e8, roughness: .55 }),
-  skinEnemy: new THREE.MeshStandardMaterial({ color: 0xe25d5d, roughness: .55 }),
-  armorIron: new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: .35, metalness: .85 }),
-  armorDiamond: new THREE.MeshStandardMaterial({ color: 0x63d9c8, roughness: .25, metalness: .75 }),
-  armorNone: new THREE.MeshStandardMaterial({ color: 0x3a4453, roughness: .9 }),
-  armorGold: new THREE.MeshStandardMaterial({ color: 0xe8c25a, roughness: .3, metalness: .8 }),
-  armorLeather: new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: .85 }),
-  weapon: new THREE.MeshStandardMaterial({ color: 0xcfd7e3, roughness: .3, metalness: .9 }),
-  weaponWood: new THREE.MeshStandardMaterial({ color: 0x8a6134, roughness: .8 }),
-  gold: new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0x6b4a00, emissiveIntensity: .6 }),
-  shield: new THREE.MeshStandardMaterial({ color: 0x9fd0ff, transparent: true, opacity: .55,
-    side: THREE.DoubleSide, emissive: 0x2a5f8f, emissiveIntensity: .8 }),
-  cage: new THREE.MeshStandardMaterial({ color: 0x7b5cc4, transparent: true, opacity: .75,
-    emissive: 0x4a2f8f, emissiveIntensity: .7 }),
+  wall: texMat(ART_TEX.stone),
+  barrier: texMat(ART_TEX.planks),
+  obsidian: texMat(ART_TEX.obsidian),
+  water: new THREE.MeshLambertMaterial({ map: ART_TEX.water, transparent: true, opacity: .85 }),
+  crystal: new THREE.MeshLambertMaterial({ map: ART_TEX.crystal, emissive: 0x6a1a8a,
+    emissiveIntensity: 1.1 }),
+  web: new THREE.MeshLambertMaterial({ map: ART_TEX.web, transparent: true, opacity: .8 }),
+  lava: new THREE.MeshLambertMaterial({ color: 0xd8531b, emissive: 0x8c2f00, emissiveIntensity: 1.5 }),
+  gold: new THREE.MeshLambertMaterial({ color: 0xffd166, emissive: 0x6b4a00, emissiveIntensity: .6 }),
   shadow: new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .28 }),
   buff: new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, opacity: .5 }),
+  hill: texMat(ART_TEX.grassTop),
 };
 
 // ---------------------------------------------------------------- arena floor
 const floorGroup = new THREE.Group();
 scene.add(floorGroup);
 
-// grass tiles for a Minecraft-ish look
+// grass / dirt tiles with pixel textures; a few random dirt patches break the grid
 const tile = new THREE.BoxGeometry(1, 0.5, 1);
+const tileMats = [texMat(ART_TEX.grassTop), texMat(ART_TEX.grassTop),
+                  texMat(ART_TEX.dirt)];
 const tilesX = Math.ceil(2 * ARENA_HALF) + 4;
 for (let i = 0; i < tilesX; i++) {
   for (let j = 0; j < tilesX; j++) {
     const x = -ARENA_HALF - 2 + i + 0.5;
     const z = -ARENA_HALF - 2 + j + 0.5;
-    const m = (i + j) % 2 === 0 ? M.floor : M.floorLine;
-    const t = new THREE.Mesh(tile, m);
+    const patch = ((i * 7 + j * 13) % 37 === 0) || ((i * 3 + j * 5) % 53 === 0);
+    const seed = (i + j) % 2;
+    const t = new THREE.Mesh(tile, patch ? tileMats[2] : tileMats[seed]);
     t.position.set(x, -0.25, z);
     t.receiveShadow = true;
     floorGroup.add(t);
@@ -245,83 +239,14 @@ const fxGroup = new THREE.Group(); scene.add(fxGroup);
 const fxList = [];              // {mesh, ttl, kind}
 
 // ---------------------------------------------------------------- fighters
-function buildFighter(colorMat) {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.31, 0.72, 6, 12), colorMat);
-  body.position.y = 0.98; body.castShadow = true;
-  g.add(body);
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.52, 0.52), colorMat);
-  head.position.y = 1.72; head.castShadow = true;
-  g.add(head);
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.12, 0.06),
-    new THREE.MeshStandardMaterial({ color: 0x0d1522, roughness: .2 }));
-  visor.position.set(0, 1.76, 0.27);
-  g.add(visor);
-  for (const side of [-1, 1]) {
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.42, 4, 8), colorMat);
-    arm.position.set(side * 0.42, 1.28, 0); arm.castShadow = true;
-    g.add(arm);
-    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.5, 4, 8), colorMat);
-    leg.position.set(side * 0.17, 0.38, 0); leg.castShadow = true;
-    g.add(leg);
-  }
-  // armour plates
-  const armor = new THREE.Group();
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.62, 0.58), M.armorIron);
-  chest.position.y = 1.22; chest.castShadow = true;
-  armor.add(chest);
-  const helm = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.26, 0.58), M.armorIron);
-  helm.position.y = 1.86; helm.castShadow = true;
-  armor.add(helm);
-  g.add(armor);
-  // weapon in the right hand
-  const weapon = new THREE.Group();
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.3, 6), M.weaponWood);
-  weapon.add(grip);
-  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 0.16), M.weapon);
-  blade.position.y = 0.55;
-  weapon.add(blade);
-  weapon.position.set(0.5, 1.2, 0.18);
-  weapon.rotation.z = -0.35;
-  g.add(weapon);
-  // shield
-  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.72, 0.62), M.shield);
-  shield.position.set(-0.56, 1.22, 0.1);
-  shield.visible = false;
-  g.add(shield);
-  // cage
-  const cage = new THREE.Group();
-  for (const [x, z, w, d] of [[0, 0.85, 2.0, 0.2], [0, -0.85, 2.0, 0.2],
-                              [0.85, 0, 0.2, 2.0], [-0.85, 0, 0.2, 2.0]]) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 2.2, d), M.cage);
-    wall.position.set(x, 1.1, z);
-    cage.add(wall);
-  }
-  cage.visible = false;
-  g.add(cage);
-  // hand glow (buff)
-  const aura = new THREE.Mesh(new THREE.SphereGeometry(0.62, 14, 10), M.buff);
-  aura.position.y = 1.0; aura.visible = false;
-  g.add(aura);
-  // blob shadow
-  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.6, 20), M.shadow);
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.02;
-  g.add(shadow);
-  return { group: g, body, armor, weapon, shield, cage, aura, armorMats: { chest, helm } };
-}
-
-const ai = buildFighter(M.skinAi);
-const enemy = buildFighter(M.skinEnemy);
+const ai = buildFighter('ai');
+const enemy = buildFighter('enemy');
 scene.add(ai.group, enemy.group);
+ai.group.add(makeLabel('ИИ', '#7fe0ff'));
+enemy.group.add(makeLabel('ПРОФИ', '#ff9a9a'));
 
-const armorMatFor = (red) => {
-  if (red >= 0.66) return M.armorDiamond;
-  if (red >= 0.5) return M.armorIron;
-  if (red >= 0.3) return M.armorGold;
-  if (red > 0.0) return M.armorLeather;
-  return M.armorNone;
-};
+// shield/cage/aura are owned by the rig, only visibility and motion live here
+const armourTierFor = (red) => (red >= 0.66 ? 4 : red >= 0.5 ? 3 : red >= 0.3 ? 2 : red > 0.0 ? 1 : 0);
 
 // ---------------------------------------------------------------- state & fetch
 let state = null;
@@ -334,6 +259,41 @@ let bannerTimer = 0;
 const clock = new THREE.Clock();
 
 const dom = (id) => document.getElementById(id);
+
+// brief red/amber pulse on a fighter so hits read even in a still frame
+const flashes = new Map();
+function flashFighter(f, color) {
+  f.group.traverse((o) => {
+    if (!o.isMesh) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (!m || !m.emissive) continue;
+      if (!m.userData.baseEmissive) m.userData.baseEmissive = m.emissive.clone();
+      m.emissive.setHex(color);
+      m.emissiveIntensity = 0.9;
+    }
+  });
+  flashes.set(f, 0.18);
+}
+function updateFlashes(dt) {
+  for (const [f, ttl] of [...flashes]) {
+    const left = ttl - dt;
+    if (left <= 0) {
+      f.group.traverse((o) => {
+        if (!o.isMesh) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          if (!m || !m.userData.baseEmissive) continue;
+          m.emissive.copy(m.userData.baseEmissive);
+          m.emissiveIntensity = 1;
+        }
+      });
+      flashes.delete(f);
+    } else {
+      flashes.set(f, left);
+    }
+  }
+}
 
 async function poll() {
   try {
@@ -376,13 +336,46 @@ function applyState(d) {
     b.style.color = d.result.includes('ПОБЕДА') ? '#8dffb8' : '#ff9a9a';
     bannerTimer = 1.6;
   }
-  // damage shake / flashes come from diffs
-  if (prevAi && state.ai.hp < prevAi.hp - 0.05) shake = Math.min(0.5, shake + 0.22);
-  if (prevEnemy && state.enemy.hp < prevEnemy.hp - 0.05) {
-    spawnHit(state.enemy.x, state.enemy.z, d.alive !== false);
+  // ---- diff the new step: swings, damage numbers, blood, dust
+  const ATTACK_ACTIONS = new Set([5, 6, 7, 9, 11, 26, 27, 28, 29]);
+  const newStep = state.step !== lastStep;
+  if (newStep) {
+    const now = performance.now();
+    if (lastStepAt) stepSeconds = Math.max(0.06, Math.min(0.8, (now - lastStepAt) / 1000));
+    lastStepAt = now;
+    lastStep = state.step;
+
+    if (ATTACK_ACTIONS.has(d.action)) {
+      triggerSwing(ai);
+      spawnSwingArc(scene, state.ai.x, state.ai.z, ai.group.rotation.y);
+    }
+    if (prevEnemy && prevAi) {
+      const aiLost = prevAi.hp - state.ai.hp + (prevAi.abs - state.ai.abs);
+      const enLost = prevEnemy.hp - state.enemy.hp + (prevEnemy.abs - state.enemy.abs);
+      if (aiLost > 0.05) {                      // the pro landed a hit on the AI
+        triggerHurt(ai); triggerSwing(enemy);
+        flashFighter(ai, 0xff3b3b);
+        spawnSwingArc(scene, state.enemy.x, state.enemy.z, enemy.group.rotation.y);
+        spawnDust(scene, state.ai.x, state.ai.z, 0xb02020, 7, 2.0);
+        spawnDamageText(scene, state.ai.x, 2.0, state.ai.z, `-${aiLost.toFixed(1)}`, '#ff8080');
+        shake = Math.min(0.6, shake + 0.28);
+      }
+      if (enLost > 0.05) {                      // the AI landed a hit
+        triggerHurt(enemy);
+        flashFighter(enemy, 0xffb04a);
+        spawnDust(scene, state.enemy.x, state.enemy.z, 0xb02020, 7, 2.0);
+        spawnDamageText(scene, state.enemy.x, 2.0, state.enemy.z, `-${enLost.toFixed(1)}`, '#ffe27a');
+        shake = Math.min(0.4, shake + 0.16);
+      }
+      // critical / combo hits get a bigger pop
+      if (d.action === 9 && enLost > 0.05) {
+        spawnDamageText(scene, state.enemy.x, 2.5, state.enemy.z, 'КРИТ', '#ffd166');
+        shake = Math.min(0.9, shake + 0.45);
+      }
+    }
+    prevAi = { hp: state.ai.hp, abs: state.ai.abs, x: state.ai.x, z: state.ai.z };
+    prevEnemy = { hp: state.enemy.hp, abs: state.enemy.abs, x: state.enemy.x, z: state.enemy.z };
   }
-  prevAi = { hp: state.ai.hp };
-  prevEnemy = { hp: state.enemy.hp };
   rebuildBarriers();
   rebuildWalls();
 }
@@ -427,17 +420,27 @@ function rebuildBarriers() {
     seen.add(i);
     let mesh = barrierMap.get(i);
     if (!mesh) {
-      mesh = new THREE.Mesh(barrierGeo, M.barrier.clone());
+      mesh = new THREE.Group();
+      for (let k = 0; k < 3; k++) {
+        const plank = new THREE.Mesh(barrierGeo, M.barrier.clone());
+        plank.scale.set(1, 0.3, 1);
+        plank.position.y = -0.55 + k * 0.55;
+        plank.rotation.y = k % 2 ? 0.08 : -0.06;
+        plank.castShadow = true; plank.receiveShadow = true;
+        mesh.add(plank);
+      }
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       barrierGroup.add(mesh);
       barrierMap.set(i, mesh);
     }
-    mesh.position.set(o[0], 0.85, o[1]);
+    mesh.position.set(o[0], 0.1, o[1]);
     mesh.userData.ttl = o[2];
     const fade = Math.max(0.35, Math.min(1, o[2] / 2.0));   // about to expire -> ghost
-    mesh.material.transparent = fade < 1;
-    mesh.material.opacity = fade;
+    mesh.children.forEach((plank) => {
+      plank.material.transparent = fade < 1;
+      plank.material.opacity = fade;
+    });
   });
   for (const [i, mesh] of barrierMap) {
     if (!seen.has(i)) {
@@ -465,11 +468,19 @@ function rebuildWalls() {
   }
   const hills = state ? state.hills : [];
   for (const [cx, cz, r, h] of hills) {
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.02, Math.max(0.15, h * 2.2), 26),
-      new THREE.MeshStandardMaterial({ color: 0x57804f, roughness: .95 }));
-    disc.position.set(cx, h * 1.1 - 0.05, cz);
-    disc.receiveShadow = true; disc.castShadow = true;
-    hillGroup.add(disc);
+    const domeH = Math.max(0.3, h * 2.0);
+    const hillTex = ART_TEX.grassTop.clone();
+    hillTex.needsUpdate = true;
+    hillTex.wrapS = hillTex.wrapT = THREE.RepeatWrapping;
+    hillTex.repeat.set(Math.max(2, r), Math.max(1, r * 0.5));
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+      texMat(hillTex));
+    dome.scale.y = domeH / r;
+    dome.position.set(cx, -0.05, cz);
+    dome.receiveShadow = true; dome.castShadow = true;
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.04, 0.5, 24), texMat(ART_TEX.dirt));
+    skirt.position.set(cx, -0.2, cz);
+    hillGroup.add(dome, skirt);
   }
   for (const [wx, wz] of (state ? state.walls : [])) {
     const b = new THREE.Mesh(wallGeo, M.wall);
@@ -479,10 +490,13 @@ function rebuildWalls() {
     wallGroup.add(b, b2);
   }
   for (const [px, pz, pr] of (state ? state.pits : [])) {
-    const p = new THREE.Mesh(pitGeo, M.water);
-    p.scale.set(pr, 1, pr);
-    p.position.set(px, 0.03, pz);
-    pitGroup.add(p);
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(pr * 1.12, pr * 1.12, 0.2, 20),
+      texMat(ART_TEX.stone));
+    rim.position.set(px, 0.02, pz);
+    rim.receiveShadow = true;
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(pr, pr, 0.18, 20), M.water);
+    p.position.set(px, 0.06, pz);
+    pitGroup.add(rim, p);
   }
 }
 
@@ -605,45 +619,68 @@ function applyFreeCamera() {
 // ---------------------------------------------------------------- animation
 let animClock = 0;
 let fpsFrames = 0, fpsAcc = 0;
+let stepSeconds = 0.2;      // seconds between two server steps, drives stride speed
+let lastStepAt = 0;
+let lastStep = -1;
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(0.05, clock.getDelta());
   animClock += dt;
   if (state) {
-    // smooth interpolation of fighter transforms
-    const lerpTo = (obj, x, z, y = 0, rate = 14) => {
+    const lerpTo = (obj, x, z, y = 0, rate = 16) => {
       obj.position.x += (x - obj.position.x) * Math.min(1, dt * rate);
       obj.position.z += (z - obj.position.z) * Math.min(1, dt * rate);
       obj.position.y += (y - obj.position.y) * Math.min(1, dt * rate);
     };
     lerpTo(ai.group, state.ai.x, state.ai.z, state.ai.pillar > 0 ? 1.0 : 0.0);
     lerpTo(enemy.group, state.enemy.x, state.enemy.z, state.enemy.pillar > 0 ? 1.0 : 0.0);
-    const face = (g, tx, tz) => {
+
+    // turn smoothly toward the opponent instead of snapping
+    const faceTowards = (g, tx, tz, rate = 10) => {
       const dx = tx - g.position.x, dz = tz - g.position.z;
       if (Math.hypot(dx, dz) < 0.05) return;
-      g.rotation.y = Math.atan2(dx, dz);
+      const want = Math.atan2(dx, dz);
+      let diff = want - g.rotation.y;
+      diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+      g.rotation.y += diff * Math.min(1, dt * rate);
     };
-    face(ai.group, state.enemy.x, state.enemy.z);
-    face(enemy.group, state.ai.x, state.ai.z);
-    // idle bob + hit reaction
-    ai.group.position.y += Math.sin(animClock * 6) * 0.012;
-    enemy.group.position.y += Math.sin(animClock * 6 + 1.7) * 0.012;
-    const swing = (f, s) => {
-      const ready = 1 - Math.min(1, s.cooldown / Math.max(s.cd_max, 1e-3));
-      f.weapon.position.y = 1.2 + ready * 0.12 + Math.sin(animClock * 9) * 0.03;
-      f.weapon.rotation.x = -0.2 - (1 - ready) * 0.5;
-    };
-    swing(ai, state.ai);
-    swing(enemy, state.enemy);
-    for (const [f, s] of [[ai, state.ai], [enemy, state.enemy]]) {
-      f.shield.visible = !!s.shield;
+    faceTowards(ai.group, state.enemy.x, state.enemy.z);
+    faceTowards(enemy.group, state.ai.x, state.ai.z);
+
+    // per-fighter pose inputs: is it moving, is it blocking, is it dead?
+    const prevOf = { ai: prevAi, enemy: prevEnemy };
+    const poseSide = (f, s) => {
+      const dx = s.x - f.group.position.x, dz = s.z - f.group.position.z;
+      const moved = Math.hypot(dx, dz);
+      // speed in blocks/s, measured against the previous server step
+      const prevX = f.lastX ?? s.x, prevZ = f.lastZ ?? s.z;
+      const speed = Math.hypot(s.x - prevX, s.z - prevZ) / Math.max(1e-3, stepSeconds);
+      f.lastX = s.x; f.lastZ = s.z;
+      const dead = s.hp + s.abs <= 0.01;
+      poseFighter(f, dt, {
+        moving: moved > 0.015 || speed > 0.15,
+        speed: Math.min(2.5, speed),
+        blocking: !!s.shield,
+        attacking: f.anim.swing > 0.35,
+        dead,
+        jumping: s.pillar > 0,
+        clock: animClock,
+      });
+      // weapon + armour follow the server truth every frame
+      setWeapon(f, s.weapon);
+      setArmour(f, s.armor);
       f.cage.visible = s.cage > 0;
       f.aura.visible = s.buff > 0;
-      const mat = armorMatFor(s.armor);
-      f.armorMats.chest.material = mat;
-      f.armorMats.helm.material = mat;
-      f.armor.visible = s.armor > 0.01;
-    }
+      if (f.cage.visible) f.cage.rotation.y += dt * 0.6;
+      f.shadow.visible = !dead;
+      f.ring.material.opacity = dead ? 0.15 : 0.5 + 0.3 * Math.abs(Math.sin(animClock * 3));
+    };
+    // previous positions were overwritten by applyState before this frame, so the
+    // stride speed comes from the server step delta stored on the fighter
+    poseSide(ai, state.ai, null);
+    poseSide(enemy, state.enemy, null);
+    updateArtFx(dt);
+    updateFlashes(dt);
     updateCamera(dt);
     applyFreeCamera();
     updateFx(dt);

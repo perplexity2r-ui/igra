@@ -56,6 +56,37 @@ def test_page_reports_failures_instead_of_showing_a_blank_canvas():
     assert "renderer.setSize(w, h)" in html, "canvas must fill the window"
 
 
+def test_art_module_is_served_and_offline():
+    """The rig and its pixel-art textures live in web/arena3d-art.js. If the server
+    forgets the route the page boots to a blank canvas, so it is checked here."""
+    import inspect
+    import watch_fight
+
+    art = ROOT / "web" / "arena3d-art.js"
+    assert art.is_file()
+    text = art.read_text()
+    assert "putImageData" not in text, "textures are drawn, not embedded as data URLs"
+    assert "CanvasTexture" in text and "NearestFilter" in text, "textures must stay crisp"
+    assert "http://" not in text and "https://" not in text, "no network assets"
+
+    src = inspect.getsource(watch_fight.run_serve)
+    assert '"/arena3d-art.js"' in src
+
+    html = (ROOT / "web" / "spectate3d.html").read_text()
+    assert "from './arena3d-art.js'" in html
+
+    # the rig must be articulated, not a single capsule
+    for joint in ("headPivot", "arms", "legs", "weaponMount"):
+        assert joint in text, f"rig is missing {joint}"
+    for anim in ("poseFighter", "triggerSwing", "triggerHurt"):
+        assert anim in text, f"animation is missing {anim}"
+    # every weapon in MELEE_POOL needs a builder, otherwise the axe is a sword
+    from env.sim_env import MELEE_POOL
+
+    for spec in MELEE_POOL:
+        assert f"{spec.weapon_id}:" in text, f"no weapon model for {spec.slug}"
+
+
 def test_spectator_page_imports_vendored_three():
     html = (ROOT / "web" / "spectate3d.html").read_text()
     assert '"/vendor/three.module.min.js"' in html

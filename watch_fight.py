@@ -621,6 +621,10 @@ setInterval(refresh, __PERIOD__);
                 data = (ROOT / "web" / "vendor" / "three.module.min.js").read_bytes()
                 self._send(200, data, "text/javascript; charset=utf-8")
                 return
+            if path == "/arena3d-art.js":
+                data = (ROOT / "web" / "arena3d-art.js").read_bytes()
+                self._send(200, data, "text/javascript; charset=utf-8")
+                return
             if path in ("/", "/index.html", "/3d", "/3d/", "/spectate3d", "/3d.html"):
                 data = (ROOT / "web" / "spectate3d.html").read_bytes()
                 self._send(200, data, "text/html; charset=utf-8")

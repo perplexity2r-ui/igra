@@ -152,7 +152,7 @@
 .venv/bin/python watch_fight.py --model models/pvp_fair_50k \\
   --record videos/fair_50k_fight.mp4 --fights 3
 
-# 3D в реальном времени: открыть http://<хост>:8110/3d
+# 3D в реальном времени: открыть http://<хост>:8110/
 # прокручивать бой по шагам (для разбора тайминга)
 .venv/bin/python watch_fight.py --model models/pvp_fair_50k --serve 8110 --step-mode
 
