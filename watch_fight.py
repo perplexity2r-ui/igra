@@ -584,7 +584,7 @@ def run_serve(model_path: str, port: int, seed: int, skill: float, stochastic: b
   <button onclick="step()">шаг вперёд</button>
   <button onclick="toggle()" id="tgl">__TOGGLE__</button>
   <button onclick="reset()">новый бой</button>
-  <a class="btn" href="/3d">3D-арена (реальное время)</a>
+  <a class="btn" href="/">3D-арена (реальное время)</a>
   <a class="btn" href="/api/state">JSON состояния</a>
 </div>
 <div class="hint">__HINT__</div>
@@ -621,11 +621,11 @@ setInterval(refresh, __PERIOD__);
                 data = (ROOT / "web" / "vendor" / "three.module.min.js").read_bytes()
                 self._send(200, data, "text/javascript; charset=utf-8")
                 return
-            if path in ("/3d", "/3d/", "/spectate3d", "/3d.html"):
+            if path in ("/", "/index.html", "/3d", "/3d/", "/spectate3d", "/3d.html"):
                 data = (ROOT / "web" / "spectate3d.html").read_bytes()
                 self._send(200, data, "text/html; charset=utf-8")
                 return
-            if path in ("/", "/index.html"):
+            if path in ("/2d", "/2d/", "/simple", "/debug"):
                 hint = ("трансляция идёт сама — можно поставить на паузу и жать «шаг вперёд»"
                         if live else "жми «шаг вперёд», чтобы прокручивать бой")
                 html = (PAGE.replace("__TOGGLE__", "пауза" if live else "авто-проигрывание")

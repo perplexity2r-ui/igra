@@ -35,6 +35,27 @@ def test_three_js_is_vendored():
     assert "CapsuleGeometry" in f.read_text(errors="ignore")  # the build the scene needs
 
 
+def test_root_route_serves_the_3d_page():
+    """`/` must be the 3-D view: the 2-D page used to be the landing page, which is why
+    opening the preview showed a flat top-down canvas instead of the arena."""
+    import inspect
+    import watch_fight
+
+    src = inspect.getsource(watch_fight.run_serve)
+    assert '"/", "/index.html"' in src, "the index route must exist"
+    idx = src.index('"/", "/index.html"')
+    line = src[idx:src.index("\n", idx)]
+    assert "spectate3d" in src[idx:idx + 400], "the index route must serve spectate3d.html"
+    assert '"/2d"' in src, "the old 2-D page stays reachable for debugging"
+
+
+def test_page_reports_failures_instead_of_showing_a_blank_canvas():
+    html = (ROOT / "web" / "spectate3d.html").read_text()
+    assert "window.__arenaFail" in html and "__arenaBoot" in html
+    assert 'id="fatal"' in html, "a module error must be visible on screen"
+    assert "renderer.setSize(w, h)" in html, "canvas must fill the window"
+
+
 def test_spectator_page_imports_vendored_three():
     html = (ROOT / "web" / "spectate3d.html").read_text()
     assert '"/vendor/three.module.min.js"' in html
@@ -89,9 +110,11 @@ def test_server_serves_page_three_and_state():
     else:
         raise AssertionError("spectator server did not come up")
 
-    page = urllib.request.urlopen(f"{base}/3d", timeout=5)
+    page = urllib.request.urlopen(f"{base}/", timeout=5)
     assert page.status == 200
-    assert b"PVP ARENA 3D" in page.read()
+    body = page.read()
+    assert "PVP ARENA 3D" in body.decode(), "the index route must serve the 3-D page"
+    assert "spectate3d" not in body.decode(), "served page must not be the old 2-D one"
 
     js = urllib.request.urlopen(f"{base}/vendor/three.module.min.js", timeout=10)
     assert js.status == 200 and len(js.read()) > 300_000
