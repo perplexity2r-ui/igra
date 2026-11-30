@@ -30,6 +30,9 @@
   .abs > i { background: #ffd166; }
   .cd { height: 5px; }
   .cd > i { background: #6ea8ff; }
+  .use { height: 5px; }
+  .use > i { background: #f0a04a; transition: width .05s linear; }
+  .busy { color: #f0a04a; font-size: 10px; min-height: 12px; }
   .meta { color: #8fa0ba; font-size: 11px; }
   .tags { display: flex; gap: 4px; flex-wrap: wrap; }
   .tag { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: #263248; color: #cfe0f5; }
@@ -96,6 +99,8 @@
     <div class="bar hp" id="aiHpBar"><i></i></div>
     <div class="bar abs" id="aiAbsBar"><i></i></div>
     <div class="bar cd" id="aiCdBar"><i></i></div>
+    <div class="bar use" id="aiUseBar"><i></i></div>
+    <div class="busy" id="aiBusy"></div>
     <div class="tags" id="aiTags"></div>
     <div class="meta" id="aiMeta"></div>
   </div>
@@ -104,6 +109,8 @@
     <div class="bar hp" id="enHpBar"><i></i></div>
     <div class="bar abs" id="enAbsBar"><i></i></div>
     <div class="bar cd" id="enCdBar"><i></i></div>
+    <div class="bar use" id="enUseBar"><i></i></div>
+    <div class="busy" id="enBusy"></div>
     <div class="tags" id="enTags"></div>
     <div class="meta" id="enMeta"></div>
   </div>
@@ -439,7 +446,19 @@ function updateSide(prefix, s) {
   dom(`${prefix}AbsBar`).firstElementChild.style.width = `${Math.min(1, s.abs / 8) * 100}%`;
   const cd = 1 - Math.min(1, s.cooldown / Math.max(s.cd_max, 1e-3));
   dom(`${prefix}CdBar`).firstElementChild.style.width = `${cd * 100}%`;
+  // item usage: while a food/potion/pearl animation runs, the bar fills up, so a
+  // 1.6 s golden apple visibly locks the fighter out of swinging
+  const useMax = 1.6;
+  const useFrac = Math.min(1, (s.use_lock || 0) / useMax);
+  const useBar = dom(`${prefix}UseBar`);
+  useBar.firstElementChild.style.width = `${useFrac * 100}%`;
+  dom(`${prefix}Busy`).textContent = useFrac > 0.02 ? `ест/использует ${s.use_lock.toFixed(1)}с` : '';
   const tags = [];
+  if ((s.use_lock || 0) > 0.05) tags.push([`занят ${s.use_lock.toFixed(1)}с`, true]);
+  if ((s.food_cd || 0) > 0.05) tags.push([`еда ${s.food_cd.toFixed(1)}с`, false]);
+  if ((s.pearl_cd || 0) > 0.05) tags.push([`перл ${s.pearl_cd.toFixed(1)}с`, false]);
+  if ((s.shield_disabled || 0) > 0.05) tags.push([`щит сломан ${s.shield_disabled.toFixed(1)}с`, true]);
+  if ((s.ranged_charge || 0) > 0.05) tags.push([`натягивает ${s.ranged_charge.toFixed(2)}с`, false]);
   if (s.shield) tags.push(['щит', false]);
   if (s.cage > 0) tags.push([`клетка ${s.cage.toFixed(1)}с`, true]);
   if (s.combo > 0) tags.push([`комбо x${s.combo}`, true]);
@@ -781,7 +800,18 @@ function animate() {
       setArmour(f, s.armor);
       f.cage.visible = s.cage > 0;
       f.aura.visible = s.buff > 0;
-      if (f.cage.visible) f.cage.rotation.y += dt * 0.6;
+      if (f.aura.visible) {
+        f.aura.rotation.y += dt * 0.9;
+        f.aura.children[1].scale.setScalar(1 + Math.sin(animClock * 4) * 0.06);
+      }
+      if (f.cage.visible) {
+        f.cage.rotation.y += dt * 0.25;
+        f.cage.children.forEach((c) => {
+          if (c.material && c.material.emissiveIntensity !== undefined) {
+            c.material.emissiveIntensity = 0.4 + 0.25 * Math.sin(animClock * 5);
+          }
+        });
+      }
       f.shadow.visible = !dead;
       f.ring.material.opacity = dead ? 0.15 : 0.5 + 0.3 * Math.abs(Math.sin(animClock * 3));
     };

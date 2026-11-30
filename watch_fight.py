@@ -271,6 +271,13 @@ class Observer:
                 "pearls": int(B.pearls[0]), "ranged": int(B.ranged[0]),
                 "blocks": int(B.blocks[0]), "ranged_charge": float(B.ranged_charge[0]),
                 "in_reach": d <= REACH,
+                # action timing: what the fighter is busy with and for how long
+                "use_lock": float(B.use_lock[0]),
+                "food_cd": float(B.food_cd[0]),
+                "pearl_cd": float(B.pearl_cd[0]),
+                "shield_raise": float(getattr(B, "shield_raise", np.zeros(1))[0]),
+                "shield_hold": float(getattr(B, "shield_hold", np.zeros(1))[0]),
+                "shield_disabled": float(B.shield_disabled[0]),
             }
 
         t = a.terrain
@@ -841,7 +848,9 @@ setInterval(refresh, __PERIOD__);
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Watch an agent fight (record or live stream).")
-    ap.add_argument("--model", default="models/pvp_fair_50k")
+    ap.add_argument("--model", default="models/pvp_temps_50k",
+                    help="models/pvp_temps_50k is trained with item timings; "
+                         "models/pvp_fair_50k is the older, timing-blind build")
     ap.add_argument("--skill", type=float, default=1.0, help="scripted opponent skill 0..1")
     ap.add_argument("--seed", type=int, default=4242)
     ap.add_argument("--argmax", action="store_true", help="use the deterministic action")

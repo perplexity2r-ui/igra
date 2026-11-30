@@ -463,22 +463,51 @@ export function buildFighter(kind) {
   const armourMeshes = [helm, chest, legsArm, ...boots];
 
   // ---- shield/cage/aura/shadow/ring/labels
+  // Obsidian blast cage. It used to be four translucent purple slabs that read as an
+  // unexplained box, so it is now actual obsidian: dark blocky bars with a bright
+  // edge glow, plus corner posts, which makes it legible as a structure.
   const cage = new THREE.Group();
   const cageMat = new THREE.MeshLambertMaterial({
-    color: 0x7b5cc4, transparent: true, opacity: 0.62, emissive: 0x3a2470, emissiveIntensity: 0.9,
+    map: TEX.obsidian, transparent: true, opacity: 0.82,
+    emissive: 0x3a2470, emissiveIntensity: 0.55,
   });
-  for (const [x, z, w, d] of [[0, 0.85, 1.9, 0.14], [0, -0.85, 1.9, 0.14],
-                              [0.85, 0, 0.14, 1.9], [-0.85, 0, 0.14, 1.9]]) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 2.0, d), cageMat);
-    wall.position.set(x, 1.0, z);
-    cage.add(wall);
+  const barGeo = new THREE.BoxGeometry(0.22, 1.05, 0.22);
+  for (const [x, z] of [[-0.62, -0.62], [0.62, -0.62], [-0.62, 0.62], [0.62, 0.62]]) {
+    for (let k = 0; k < 2; k++) {
+      const bar = new THREE.Mesh(barGeo, cageMat);
+      bar.position.set(x, 0.55 + k * 1.02, z);
+      bar.rotation.y = Math.PI / 4;
+      bar.castShadow = true;
+      cage.add(bar);
+    }
+  }
+  const topPlate = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.16, 1.5), cageMat);
+  topPlate.position.y = 2.1;
+  cage.add(topPlate);
+  for (const [x, z, w, d] of [[0, 0.68, 1.5, 0.1], [0, -0.68, 1.5, 0.1],
+                              [0.68, 0, 0.1, 1.5], [-0.68, 0, 0.1, 1.5]]) {
+    const pane = new THREE.Mesh(new THREE.BoxGeometry(w, 1.5, d), cageMat);
+    pane.position.set(x, 1.0, z);
+    cage.add(pane);
   }
   cage.visible = false;
   pivot.add(cage);
 
-  const aura = new THREE.Mesh(new THREE.SphereGeometry(0.62, 16, 12),
-    new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, opacity: 0.28 }));
-  aura.position.y = SHOULDER * 0.62;
+  // Buff aura: it used to be a translucent sphere swallowed by the torso, which
+  // looked like a rendering bug. A flat mist ring plus a soft crown reads as
+  // "buffed" without hiding the model.
+  const aura = new THREE.Group();
+  const mist = new THREE.Mesh(new THREE.CircleGeometry(0.7, 24),
+    new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, opacity: 0.22,
+      depthWrite: false }));
+  mist.rotation.x = -Math.PI / 2;
+  mist.position.y = 0.06;
+  aura.add(mist);
+  const buffRing = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.03, 6, 24),
+    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.85 }));
+  buffRing.rotation.x = Math.PI / 2;
+  buffRing.position.y = 0.35;
+  aura.add(buffRing);
   aura.visible = false;
   pivot.add(aura);
 

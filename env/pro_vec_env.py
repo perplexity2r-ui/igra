@@ -39,6 +39,25 @@ EXTRA_FEATURES = (
     "escape_cooldown",           # 0 = combo break ready
 )
 DT = 0.10
+
+# --- consumable timing, in seconds ------------------------------------------------
+# Every "use" action takes time, like the real item does: you cannot swing a sword
+# mid-bite, and a golden apple is a slow, committed heal. Previously a single
+# `use_lock` of 0.2-0.35 s covered every item, so eating a gapple and throwing a
+# splash looked identical and both were nearly free.
+GAP_EAT_TIME = 1.6          # golden apple: the long, risky eat
+SPLASH_USE_TIME = 0.5       # splash potion: short throw
+BUFF_DRINK_TIME = 1.0       # potion bottle: real drinking animation
+PEARL_USE_TIME = 0.3        # ender pearl throw
+PEARL_COOLDOWN = 1.5        # pearl cooldown, unchanged, now also on the pro
+FOOD_COOLDOWN = 1.2         # cannot chain-eat instantly
+
+# --- shield ----------------------------------------------------------------------
+# Holding a shield used to last until the shield was broken. Vanilla disables the
+# shield for 5 s after an axe hit, and this mirrors the "you can't block forever"
+# pressure of the real game.
+SHIELD_RAISE_TIME = 0.15     # shield comes up after a short raise
+SHIELD_AXE_DISABLE = 5.0     # seconds the shield is unusable after an axe break
 WALK = 4.317
 SPRINT = 5.612
 REACH = 3.25
@@ -109,6 +128,9 @@ class BotArrays:
         self.cd = np.zeros(n, f)
         self.hurt_cd = np.zeros(n, f)
         self.regen = np.zeros(n, f)
+        self.food_cd = np.zeros(n, f)        # golden-apple cooldown
+        self.shield_raise = np.zeros(n, f)   # shield raise wind-up before it blocks
+        self.shield_hold = np.zeros(n, f)    # how long the current block lasts
         self.buff = np.zeros(n, f)
         self.fire = np.zeros(n, f)
         self.slow = np.zeros(n, f)
@@ -203,7 +225,7 @@ class BotArrays:
             self.crit_window, self.y, self.vy, self.blocks, self.cobwebs, self.lava_bk, self.water_bk,
             self.gaps, self.splashes, self.pearls, self.buffs, self.ranged,
             self.ranged_charge, self.crystals, self.anchors, self.minecarts, self.obsidian,
-            self.cage_until,
+            self.cage_until, self.food_cd, self.shield_raise, self.shield_hold,
         ):
             arr[mask] = 0.0
         self.hp[mask] = 20.0
@@ -755,7 +777,7 @@ class ProArena:
             healed += np.where(m, E.hp - before, 0.0)
             acted |= m
             e_move = np.where(m[:, None], -fwd * 0.6, e_move)
-        m = (~acted) & (E.hp <= 15.0) & (E.gaps > 0) & (E.regen <= 0) & chance(0.45)
+        m = (~acted) & (E.hp <= 15.0) & (E.gaps > 0) & (E.regen <= 0) & (E.food_cd <= 0) & chance(0.45)
         if m.any():
             E.gaps = np.where(m, E.gaps - 1, E.gaps)
             E.regen = np.where(m, 5.0, E.regen)
@@ -765,6 +787,7 @@ class ProArena:
         m = ((~acted) & (L.has_shield & L.shield_up & (L.shield_disabled <= 0))
              & (dist <= 3.45) & (E.cd <= 0.0) & E.is_axe() & chance(0.85))
         if m.any():
+            L.shield_hold = np.where(m, 0.0, L.shield_hold)
             L.shield_up = np.where(m, False, L.shield_up)
             L.shield_disabled = np.where(m, 5.0, L.shield_disabled)
             L.vel -= fwd * 2.0
@@ -838,7 +861,7 @@ class ProArena:
              & (L.crystals + L.anchors + L.minecarts > 0) & (dist <= 5.0)
              & (r.random(self.n) < 0.45 * diff))
         if m.any():
-            E.shield_up = np.where(m, True, E.shield_up)
+            E.shield_hold = np.where(m, np.maximum(E.shield_hold, 0.5), E.shield_hold)
             acted |= m
             e_move = np.where(m[:, None], -fwd * 0.5, e_move)
         # 9. panic cage when learner is holding explosives
@@ -902,7 +925,11 @@ class ProArena:
         # shield timing: pro raises shield when the learner's swing is ready and close
         can_shield = E.has_shield & (E.shield_disabled <= 0.0) & (~acted) & (dist < 3.5)
         raise_shield = can_shield & (L.cd <= 0.25) & (r.random(self.n) < 0.55 * diff)
-        E.shield_up = raise_shield
+        # The shield is only up while the hold timer runs. Writers below set the
+        # timer (raises) instead of the flag directly, so a hold can actually end,
+        # and an axe break disables it for SHIELD_AXE_DISABLE seconds.
+        E.shield_hold = np.where(raise_shield, np.maximum(E.shield_hold, 0.5), E.shield_hold)
+        E.shield_up = (E.shield_hold > 0.0) & (E.shield_disabled <= 0.0) & E.has_shield
         e_move = np.where(raise_shield[:, None], -fwd * 0.4, e_move)
 
         # The scripted sparring partner also routes around hard terrain; otherwise
@@ -935,7 +962,8 @@ class ProArena:
         if want_hit.any():
             blocked = L.has_shield & L.shield_up & (L.shield_disabled <= 0)
             axe_break = blocked & E.is_axe()
-            L.shield_up = np.where(axe_break, False, L.shield_up)
+            L.shield_disabled = np.where(axe_break, SHIELD_AXE_DISABLE, L.shield_disabled)
+            L.shield_hold = np.where(axe_break, 0.0, L.shield_hold)
             L.shield_disabled = np.where(axe_break, 5.0, L.shield_disabled)
             real_hit = want_hit & (~blocked | axe_break)
             crit = (E.y > 0.05) & (E.vy < 0.0)
@@ -972,7 +1000,7 @@ class ProArena:
         if in_chain.any():
             can_escape = in_chain & E.has_shield & (E.shield_disabled <= 0.0) \
                 & (r.random(self.n) < 0.35 + 0.5 * diff)
-            E.shield_up = np.where(can_escape, True, E.shield_up)
+            E.shield_hold = np.where(can_escape, np.maximum(E.shield_hold, 0.8), E.shield_hold)
             e_move = np.where(can_escape[:, None], -fwd * 0.9, e_move)
             E.stun = np.where(can_escape, 0.0, E.stun)
             if FAIR_ESCAPE_GRANTS_GAP:
@@ -1062,14 +1090,15 @@ class ProArena:
         waste |= m & ~ok
 
         # ---- golden apple
-        m = a(13) & (E.gaps > 0) & (E.use_lock <= 0.0)
+        m = a(13) & (E.gaps > 0) & (E.use_lock <= 0.0) & (E.food_cd <= 0.0)
         if m.any():
             E.gaps = np.where(m, E.gaps - 1, E.gaps)
             E.regen = np.where(m, 5.0, E.regen)
             before = E.hp + E.abs
             E.abs = np.where(m, np.maximum(E.abs, 4.0), E.abs)
             healed += np.maximum(0.0, (E.hp + E.abs) - before)
-            E.use_lock = np.where(m, 0.35, E.use_lock)
+            E.use_lock = np.where(m, GAP_EAT_TIME, E.use_lock)
+            E.food_cd = np.where(m, FOOD_COOLDOWN + GAP_EAT_TIME, E.food_cd)
             tech = np.where(m, T_GAP, tech)
         waste |= a(13) & ~m
 
@@ -1241,7 +1270,7 @@ class ProArena:
             shield_first = m & E.has_shield
             water_next = m & (~shield_first) & (E.water_bk > 0)
             pearl_next = m & (~shield_first) & (~water_next) & (E.pearls > 0)
-            E.shield_up = np.where(shield_first, True, E.shield_up)
+            E.shield_hold = np.where(shield_first, np.maximum(E.shield_hold, 0.6), E.shield_hold)
             E.water_bk = np.where(water_next, np.maximum(0.0, E.water_bk - 1), E.water_bk)
             E.pearls = np.where(pearl_next, E.pearls - 1, E.pearls)
             E.fire = np.where(water_next, 0.0, E.fire)
@@ -1320,7 +1349,8 @@ class ProArena:
         kb = np.where(wtap, 0.0, kb)
         L.vel += hit_dir * kb[:, None]
         if break_shield.any():
-            L.shield_up = np.where(break_shield, False, L.shield_up)
+            L.shield_disabled = np.where(break_shield, SHIELD_AXE_DISABLE, L.shield_disabled)
+            L.shield_hold = np.where(break_shield, 0.0, L.shield_hold)
             L.shield_disabled = np.where(break_shield, 5.0, L.shield_disabled)
         E.vel -= hit_dir * np.where(blocked, 2.0, 0.0)[:, None]
         E.cd = np.where(swing, np.maximum(E.cd, E.cd_time()), E.cd)
@@ -1450,14 +1480,19 @@ class ProArena:
         # --- 12 shield
         m = a(12)
         ok = m & L.has_shield & (L.shield_disabled <= 0.0) & (L.ranged_charge <= 0.0)
-        L.shield_up = np.where(ok, True, L.shield_up)
-        L.shield_held = np.where(ok, True, L.shield_held)
+        # holding the shield keeps it up; releasing the button (or any other action)
+        # lets the hold timer run out, so the shield is not permanent
+        L.shield_hold = np.where(ok, np.maximum(L.shield_hold, 0.45), L.shield_hold)
+        L.shield_raise = np.where(ok & (L.shield_hold <= 0.0), SHIELD_RAISE_TIME, L.shield_raise)
+        L.shield_up = (L.shield_hold > 0.0) & (L.shield_raise <= 0.0) & \
+            (L.shield_disabled <= 0.0) & L.has_shield
+        L.shield_held = L.shield_up
         move = np.where(ok[:, None], -fwd * 0.45, move)
         tech = np.where(ok, T_SHIELD, tech)
         waste |= m & ~ok
 
         # --- 13 golden apple
-        m = a(13) & (L.gaps > 0) & (L.use_lock <= 0.0)
+        m = a(13) & (L.gaps > 0) & (L.use_lock <= 0.0) & (L.food_cd <= 0.0)
         waste |= a(13) & (L.hp >= 19.5) & (L.abs >= 2.0)
         if m.any():
             L.gaps = np.where(m, L.gaps - 1, L.gaps)
@@ -1465,7 +1500,8 @@ class ProArena:
             before = L.hp + L.abs
             L.abs = np.where(m, np.maximum(L.abs, 4.0), L.abs)
             healed += np.where(m, np.maximum(0.0, (L.hp + L.abs) - before), 0.0)
-            L.use_lock = np.where(m, 0.35, L.use_lock)
+            L.use_lock = np.where(m, GAP_EAT_TIME, L.use_lock)
+            L.food_cd = np.where(m, FOOD_COOLDOWN + GAP_EAT_TIME, L.food_cd)
             move = np.where(m[:, None], -fwd * 0.35, move)
             tech = np.where(m, T_GAP, tech)
         waste |= a(13) & ~(m | (a(13) & (L.hp >= 19.5) & (L.abs >= 2.0)))
@@ -1797,6 +1833,9 @@ class ProArena:
             B.pillar = np.maximum(0.0, B.pillar - DT)
             B.pearl_cd = np.maximum(0.0, B.pearl_cd - DT)
             B.use_lock = np.maximum(0.0, B.use_lock - DT)
+            B.food_cd = np.maximum(0.0, B.food_cd - DT)
+            B.shield_raise = np.maximum(0.0, B.shield_raise - DT)
+            B.shield_hold = np.maximum(0.0, B.shield_hold - DT)
             B.ranged_charge = np.maximum(0.0, B.ranged_charge - DT)
             B.regen = np.maximum(0.0, B.regen - DT)
             B.cage_until = np.maximum(0.0, B.cage_until - DT)
