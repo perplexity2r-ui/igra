@@ -46,6 +46,20 @@
   button.on { background: #1c3a5e; border-color: #3d6f9e; }
   #cams { position: absolute; right: 12px; top: 76px; display: flex; flex-direction: column; gap: 6px;
     padding: 8px; }
+  #kit { position: absolute; left: 12px; top: 150px; width: 330px; padding: 10px 12px;
+    display: grid; gap: 8px; max-height: calc(100vh - 470px); overflow: auto; }
+  #kit h2 { margin: 0; font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
+    color: #8fa0ba; font-weight: 600; }
+  #kit .row { display: flex; gap: 6px; align-items: center; }
+  #kit select, #kit input { background: #141a27; color: #eef4fc; border: 1px solid #39445c;
+    border-radius: 6px; padding: 4px 6px; font: 12px ui-monospace, monospace; }
+  #kit input { width: 46px; }
+  #kit .items { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+  #kit .item { display: flex; justify-content: space-between; align-items: center; gap: 4px;
+    font: 11px ui-monospace, monospace; color: #b9c7dd; }
+  #kit .item span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #kit .item.warn input { border-color: #9a5a2a; }
+  #kit button { padding: 5px 9px; font-size: 12px; }
   #cams button { text-align: left; font-size: 12px; padding: 5px 10px; }
   #banner { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);
     padding: 18px 42px; border-radius: 12px; font-size: 30px; font-weight: 800; letter-spacing: .5px;
@@ -95,6 +109,31 @@
   </div>
 </div>
 
+<div id="kit" class="panel">
+  <h2>инвентарь и набор</h2>
+  <div class="row">
+    <button data-kit-who="ai" class="on">ИИ</button>
+    <button data-kit-who="enemy">ПРОФИ</button>
+    <span class="hint" style="margin-left:auto">изменить и «выдать»</span>
+  </div>
+  <div class="row">
+    <select id="kitWeapon"></select>
+  </div>
+  <div class="row">
+    <select id="kitArmor"></select>
+    <select id="kitRanged"></select>
+  </div>
+  <div class="row">
+    <label class="hint"><input type="checkbox" id="kitShield"> щит в левой руке</label>
+  </div>
+  <div class="items" id="kitItems"></div>
+  <div class="row">
+    <button id="kitGive">выдать набор</button>
+    <button id="kitCopy">скопировать у другого</button>
+    <button id="kitRandom">случайный</button>
+  </div>
+</div>
+
 <div id="log" class="panel"></div>
 
 <div id="controls" class="panel">
@@ -135,6 +174,13 @@ try {
 
 // ---------------------------------------------------------------- config
 const ARENA_HALF = 9.2;
+const WEAPON_LABELS = [
+  'палка (отброс)', 'деревянная лопата', 'золотая мотыга', 'каменный меч',
+  'железная кирка', 'железный меч', 'железный топор', 'алмазный меч', 'трезубец',
+  'алмазный топор', 'незеритовый меч (огонь)', 'незеритовый топор (острый)',
+];
+const ARMOR_LABELS = ['без брони', 'кожаная', 'золото/цепь', 'железная', 'алмазная'];
+const RANGED_LABELS = ['снежки', 'яйца', 'арбалет', 'зелье вреда', 'лук'];
 const COLORS = {
   ai: 0x4ac8ff, enemy: 0xff6b6b, floor: 0x4f7a4a, floorAlt: 0x5b8a55,
   wall: 0x8a8f96, barrier: 0xb59a5a, obsidian: 0x2a2338, water: 0x2f6fc4,
@@ -189,12 +235,14 @@ const M = {
 
 // ---------------------------------------------------------------- arena floor
 const floorGroup = new THREE.Group();
+floorGroup.name = 'floor';
 scene.add(floorGroup);
 
 // grass / dirt tiles with pixel textures; a few random dirt patches break the grid
 const tile = new THREE.BoxGeometry(1, 0.5, 1);
 const tileMats = [texMat(ART_TEX.grassTop), texMat(ART_TEX.grassTop),
                   texMat(ART_TEX.dirt)];
+tileMats.forEach((m, i) => { m.side = THREE.FrontSide; m.name = 'floor' + i; });
 const tilesX = Math.ceil(2 * ARENA_HALF) + 4;
 for (let i = 0; i < tilesX; i++) {
   for (let j = 0; j < tilesX; j++) {
@@ -376,8 +424,10 @@ function applyState(d) {
     prevAi = { hp: state.ai.hp, abs: state.ai.abs, x: state.ai.x, z: state.ai.z };
     prevEnemy = { hp: state.enemy.hp, abs: state.enemy.abs, x: state.enemy.x, z: state.enemy.z };
   }
+  rebuildGrid((state.grid && state.grid.bound) || ARENA_HALF);
   rebuildBarriers();
   rebuildWalls();
+  refreshKitPanel();
 }
 
 function updateSide(prefix, s) {
@@ -434,7 +484,7 @@ function rebuildBarriers() {
       barrierGroup.add(mesh);
       barrierMap.set(i, mesh);
     }
-    mesh.position.set(o[0], 0.1, o[1]);
+    mesh.position.set(snapCell(o[0]), 0.1, snapCell(o[1]));
     mesh.userData.ttl = o[2];
     const fade = Math.max(0.35, Math.min(1, o[2] / 2.0));   // about to expire -> ghost
     mesh.children.forEach((plank) => {
@@ -451,6 +501,51 @@ function rebuildBarriers() {
   }
 }
 
+// ---------------------------------------------------------------- voxel grid
+// The server snaps every placed block to a 1-block cell centre, so nothing can be
+// placed at an angle and two things can never occupy one cell. The same lattice is
+// drawn here, which is what makes block placement legible.
+const CELL = 1;
+const snapCell = (v) => Math.floor(v) + 0.5;
+let gridHelper = null;
+let gridSig = '';
+
+function rebuildGrid(bound) {
+  const sig = `${bound}`;
+  if (sig === gridSig) return;
+  gridSig = sig;
+  if (gridHelper) { scene.remove(gridHelper); gridHelper.geometry.dispose(); }
+  const size = Math.ceil(bound * 2);
+  gridHelper = new THREE.GridHelper(size, size, 0x7fb0ff, 0x5a7faa);
+  gridHelper.position.y = 0.012;
+  gridHelper.material.opacity = 0.28;
+  gridHelper.material.transparent = true;
+  gridHelper.material.depthWrite = false;
+  scene.add(gridHelper);
+}
+
+// one shared unit cube, scaled per cell type: no overlapping, no rotated boxes
+const cellGeo = new THREE.BoxGeometry(CELL, CELL, CELL);
+const cellMats = new Map();
+function cellMat(key) {
+  if (cellMats.has(key)) return cellMats.get(key);
+  const m = key === 'wall' ? texMat(ART_TEX.stone)
+    : key === 'barrier' ? texMat(ART_TEX.planks)
+    : key === 'water' ? new THREE.MeshLambertMaterial({ map: ART_TEX.water, transparent: true, opacity: .85 })
+    : key === 'hill' ? texMat(ART_TEX.grassTop)
+    : texMat(ART_TEX.dirt);
+  cellMats.set(key, m);
+  return m;
+}
+
+// occupancy so a wall and a barricade can never be drawn in the same cell
+function occupied(state) {
+  const set = new Set();
+  for (const [x, z] of state.walls || []) set.add(`${snapCell(x)},${snapCell(z)}`);
+  for (const [x, z] of state.obstacles || []) set.add(`${snapCell(x)},${snapCell(z)}`);
+  return set;
+}
+
 let terrainSig = '';
 function rebuildWalls() {
   if (!state) return;
@@ -460,43 +555,58 @@ function rebuildWalls() {
   for (const g of [wallGroup, pitGroup, hillGroup]) {
     for (const child of [...g.children]) {
       g.remove(child);
-      child.geometry?.dispose();
-      if (child.material && child.material !== M.wall && child.material !== M.water) {
-        child.material.dispose();
+      // cell cubes share one geometry/material; only rims own their buffers
+      if (child.userData.own) {
+        child.geometry?.dispose();
+        child.material?.dispose?.();
       }
     }
   }
   const hills = state ? state.hills : [];
   for (const [cx, cz, r, h] of hills) {
-    const domeH = Math.max(0.3, h * 2.0);
-    const hillTex = ART_TEX.grassTop.clone();
-    hillTex.needsUpdate = true;
-    hillTex.wrapS = hillTex.wrapT = THREE.RepeatWrapping;
-    hillTex.repeat.set(Math.max(2, r), Math.max(1, r * 0.5));
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 10, 0, Math.PI * 2, 0, Math.PI / 2),
-      texMat(hillTex));
-    dome.scale.y = domeH / r;
-    dome.position.set(cx, -0.05, cz);
-    dome.receiveShadow = true; dome.castShadow = true;
-    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.04, 0.5, 24), texMat(ART_TEX.dirt));
-    skirt.position.set(cx, -0.2, cz);
-    hillGroup.add(dome, skirt);
+    const c0x = Math.floor(cx - r), c1x = Math.ceil(cx + r);
+    const c0z = Math.floor(cz - r), c1z = Math.ceil(cz + r);
+    const step = Math.max(1, Math.round(Math.max(0.3, h * 2.0)));
+    for (let gx = c0x; gx <= c1x; gx++) {
+      for (let gz = c0z; gz <= c1z; gz++) {
+        const dx = gx + 0.5 - cx, dz = gz + 0.5 - cz;
+        const dist = Math.hypot(dx, dz);
+        if (dist > r) continue;
+        const levels = Math.max(1, Math.round((1 - dist / r) * step));
+        for (let k = 0; k < levels; k++) {
+          const cube = new THREE.Mesh(cellGeo, cellMat(k === levels - 1 ? 'hill' : 'dirt'));
+          cube.position.set(gx + 0.5, 0.5 + k, gz + 0.5);
+          cube.castShadow = true; cube.receiveShadow = true;
+          hillGroup.add(cube);
+        }
+      }
+    }
   }
+  const taken = occupied(state || {});
+  const wallCells = new Set((state?.walls || []).map(([x, z]) => `${snapCell(x)},${snapCell(z)}`));
   for (const [wx, wz] of (state ? state.walls : [])) {
-    const b = new THREE.Mesh(wallGeo, M.wall);
-    const b2 = new THREE.Mesh(wallGeo, M.wall);
-    b.position.set(wx, 0.65, wz); b.castShadow = true; b.receiveShadow = true;
-    b2.position.set(wx, 1.95, wz); b.castShadow = true;
-    wallGroup.add(b, b2);
+    const cx = snapCell(wx), cz = snapCell(wz);
+    // a barricade in the same cell wins: blocks can never stack in one cell
+    if (taken.has(`${cx},${cz}`) && !wallCells.has(`${cx},${cz}`)) continue;
+    const b = new THREE.Mesh(cellGeo, cellMat('wall'));
+    b.position.set(cx, 0.5, cz);
+    b.castShadow = true; b.receiveShadow = true;
+    wallGroup.add(b);
   }
   for (const [px, pz, pr] of (state ? state.pits : [])) {
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(pr * 1.12, pr * 1.12, 0.2, 20),
+    const cx = snapCell(px), cz = snapCell(pz);
+    const radius = Math.max(0.5, Math.ceil(pr - 0.5) + 0.5);
+    const hole = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.3, 8),
       texMat(ART_TEX.stone));
-    rim.position.set(px, 0.02, pz);
-    rim.receiveShadow = true;
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(pr, pr, 0.18, 20), M.water);
-    p.position.set(px, 0.06, pz);
-    pitGroup.add(rim, p);
+    hole.rotation.y = Math.PI / 8;             // octagon still aligned to the grid
+    hole.position.set(cx, 0.05, cz);
+    hole.userData.own = true;
+    const water = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.86, radius * 0.86, 0.16, 8),
+      M.water);
+    water.rotation.y = Math.PI / 8;
+    water.position.set(cx, 0.11, cz);
+    water.userData.own = true;
+    pitGroup.add(hole, water);
   }
 }
 
@@ -709,6 +819,103 @@ function onResize() {
 }
 addEventListener('resize', onResize);
 
+// ---------------------------------------------------------------- inventory / kits
+const ITEM_LABEL = {
+  blocks: 'блоки', obsidian: 'обсидиан', cobwebs: 'паутина', lava: 'лава',
+  water: 'вода', crystals: 'кристаллы', anchors: 'якоря',
+  minecarts: 'вагонетки', splashes: 'зелья', gaps: 'гэплы', pearls: 'жемчуг',
+  buffs: 'баффы', ranged: 'снаряды',
+};
+const ITEM_ORDER = ['blocks', 'obsidian', 'crystals', 'anchors', 'minecarts',
+                    'cobwebs', 'lava', 'water', 'splashes', 'gaps', 'pearls',
+                    'buffs', 'ranged'];
+// what a vanilla survival kit looks like, used by "случайный"
+const itemInputs = {};
+let kitWho = 'ai';
+let kitDirty = false;
+let weaponList = [];
+let armorList = [];
+let rangedList = [];
+
+function buildKitPanel(loadout) {
+  if (!loadout) return;
+  const wSel = dom('kitWeapon'), aSel = dom('kitArmor'), rSel = dom('kitRanged');
+  if (!wSel.options.length) {
+    // the server only sends names, so index by the current loadout and fill
+    // known labels; unknown weapons keep their id so the index stays correct
+    weaponList = WEAPON_LABELS;
+    weaponList.forEach((label, i) => wSel.add(new Option(`${i}. ${label}`, String(i))));
+    ARMOR_LABELS.forEach((label, i) => aSel.add(new Option(label, String(i))));
+    RANGED_LABELS.forEach((label, i) => rSel.add(new Option(label, String(i))));
+  }
+  const box = dom('kitItems');
+  if (!box.children.length) {
+    for (const key of ITEM_ORDER) {
+      const row = document.createElement('label');
+      row.className = 'item';
+      const name = document.createElement('span');
+      name.textContent = ITEM_LABEL[key] || key;
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.min = '0';
+      inp.max = '99';
+      inp.value = '0';
+      if (inp.dataset) inp.dataset.key = key;
+      inp.oninput = () => { kitDirty = true; };
+      row.appendChild(name);
+      row.appendChild(inp);
+      box.appendChild(row);
+      itemInputs[key] = inp;
+    }
+  }
+  fillKit(loadout);
+}
+
+function fillKit(loadout) {
+  dom('kitWeapon').value = String(loadout.weapon);
+  dom('kitArmor').value = String(loadout.armor);
+  dom('kitRanged').value = String(loadout.ranged_type);
+  dom('kitShield').checked = !!loadout.shield;
+  for (const key of ITEM_ORDER) {
+    itemInputs[key].value = String(loadout.items[key] ?? 0);
+  }
+  kitDirty = false;
+}
+
+function readKit() {
+  const items = {};
+  for (const key of ITEM_ORDER) items[key] = Number(itemInputs[key].value || 0);
+  return {
+    weapon: Number(dom('kitWeapon').value),
+    armor: Number(dom('kitArmor').value),
+    ranged_type: Number(dom('kitRanged').value),
+    shield: dom('kitShield').checked,
+    items,
+  };
+}
+
+function refreshKitPanel() {
+  const src = kitWho === 'ai' ? state && state.loadout_ai : state && state.loadout_enemy;
+  if (!src) return;
+  buildKitPanel(src);
+  if (!kitDirty) fillKit(src);          // server state wins until the user edits
+  for (const key of ITEM_ORDER) {
+    itemInputs[key].parentElement.classList.toggle('warn', Number(itemInputs[key].value) === 0);
+  }
+}
+
+async function sendKit(kit) {
+  const r = await fetch('/api/kit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ who: kitWho, kit }),
+  }).then((x) => x.json()).catch(() => null);
+  if (r && r.loadout) { fillKit(r.loadout); kitDirty = false; }
+  if (kitWho === 'ai') dom('log').prepend(Object.assign(document.createElement('div'),
+    { textContent: 'набор выдан ИИ' }));
+  poll();
+}
+
 // ---------------------------------------------------------------- controls
 const post = (path) => fetch(path, { method: 'POST' }).then((r) => r.json()).catch(() => {});
 dom('btnPause').onclick = async () => {
@@ -729,6 +936,41 @@ dom('btnSpeed').onclick = () => {
   post(`/api/speed?value=${SPEEDS[speedIdx]}`);
   dom('btnSpeed').textContent = `×${SPEEDS[speedIdx]}`;
 };
+document.querySelectorAll('[data-kit-who]').forEach((b) => {
+  b.onclick = () => {
+    kitWho = b.dataset.kitWho;
+    document.querySelectorAll('[data-kit-who]').forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+    kitDirty = false;
+    refreshKitPanel();
+  };
+});
+dom('kitGive').onclick = () => sendKit(readKit());
+dom('kitCopy').onclick = async () => {
+  const r = await fetch('/api/kit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ who: kitWho, kit: null }),
+  }).then((x) => x.json()).catch(() => null);
+  if (r && r.loadout) fillKit(r.loadout);
+  poll();
+};
+dom('kitRandom').onclick = () => {
+  const pick = (n) => Math.floor(Math.random() * n);
+  dom('kitWeapon').value = String(pick(weaponList.length || 12));
+  dom('kitArmor').value = String(pick(5));
+  dom('kitRanged').value = String(pick(5));
+  dom('kitShield').checked = Math.random() < 0.5;
+  const heavy = Math.random() < 0.7;
+  const rolls = {
+    blocks: heavy ? 8 + pick(20) : 0, obsidian: heavy ? 6 + pick(12) : pick(4),
+    crystals: pick(6), anchors: pick(4), minecarts: pick(5),
+    cobwebs: pick(5), lava: pick(2), water: pick(2),
+    splashes: pick(4), gaps: pick(4), pearls: pick(4), buffs: pick(3), ranged: pick(12),
+  };
+  for (const key of ITEM_ORDER) itemInputs[key].value = String(rolls[key] ?? 0);
+  kitDirty = true;
+};
+
 document.querySelectorAll('#cams button').forEach((b) => {
   b.onclick = () => {
     cameraMode = b.dataset.cam === 'free' ? 'free' : b.dataset.cam;

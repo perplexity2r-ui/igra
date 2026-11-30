@@ -153,6 +153,7 @@
   --record videos/fair_50k_fight.mp4 --fights 3
 
 # 3D в реальном времени: открыть http://<хост>:8110/
+# выдать набор ИИ: панель «инвентарь и набор» → изменить → «выдать набор»
 # прокручивать бой по шагам (для разбора тайминга)
 .venv/bin/python watch_fight.py --model models/pvp_fair_50k --serve 8110 --step-mode
 

@@ -375,8 +375,10 @@ function buildWeapon(name) {
 export function buildFighter(kind) {
   const p = kind === 'enemy' ? Object.assign({}, PAL, PAL_ALEX) : PAL;
   const group = new THREE.Group();
+  const pivot = new THREE.Group();     // turns the whole fighter around the feet
+  group.add(pivot);
   const body = new THREE.Group();
-  group.add(body);
+  pivot.add(body);
 
   const headPivot = new THREE.Group();
   headPivot.position.y = SHOULDER + HEAD / 2;
@@ -472,13 +474,13 @@ export function buildFighter(kind) {
     cage.add(wall);
   }
   cage.visible = false;
-  group.add(cage);
+  pivot.add(cage);
 
   const aura = new THREE.Mesh(new THREE.SphereGeometry(0.62, 16, 12),
     new THREE.MeshBasicMaterial({ color: 0xffc24a, transparent: true, opacity: 0.28 }));
   aura.position.y = SHOULDER * 0.62;
   aura.visible = false;
-  group.add(aura);
+  pivot.add(aura);
 
   const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20),
     new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3 }));
@@ -497,7 +499,7 @@ export function buildFighter(kind) {
   group.add(ring);
 
   return {
-    group, body, headPivot, head, torso, arms, legs, shield, weaponMount,
+    group, pivot, body, headPivot, head, torso, arms, legs, shield, weaponMount,
     armourGroup, armourMeshes, cage, aura, shadow, ring,
     weapon: null, weaponName: '',
     anim: {
@@ -569,18 +571,23 @@ export function poseFighter(f, dt, st) {
   f.legs.right.pivot.rotation.z = -Math.sin(a.phase * 0.5) * 0.02 * w;
 
   // arms counter-swing; the shield arm locks in front when blocking
-  const swingCurve = a.swing > 0 ? Math.sin(Math.PI * (1 - a.swing)) : 0;
-  const attackPose = -swingCurve * 2.5;              // overhead chop
+  // swing: wind up, then a fast chop. `a.swing` runs 1 -> 0 over ~0.3 s.
+  const t = 1 - a.swing;                            // 0 at the start, 1 at the end
+  const swingCurve = a.swing > 0
+    ? (t < 0.35 ? -0.55 * Math.sin(t / 0.35 * Math.PI)      // wind up behind the head
+                : Math.sin((t - 0.35) / 0.65 * Math.PI))     // chop forward
+    : 0;
+  const attackPose = swingCurve * 2.1;
   const blockPose = -1.15 * a.block;
-  f.arms.right.pivot.rotation.x = s2 * 0.55 * w - attackPose * 0.9 - a.lean * 0.35;
-  f.arms.right.pivot.rotation.z = 0.06 + attackPose * 0.15;
+  f.arms.right.pivot.rotation.x = s2 * 0.55 * w - attackPose - a.lean * 0.25;
+  f.arms.right.pivot.rotation.z = 0.06 + Math.max(0, attackPose) * 0.25;
   f.arms.left.pivot.rotation.x = s * 0.55 * w + blockPose;
   f.arms.left.pivot.rotation.z = -0.06 - a.block * 0.55;
   f.arms.left.pivot.rotation.y = a.block * 0.35;
 
   // torso lean into the swing, head follows the target
-  f.body.rotation.y = a.lean * 0.22 - a.block * 0.18;
-  f.body.rotation.z = Math.sin(a.phase) * 0.02 * w - a.hurt * 0.18;
+  f.body.rotation.y = a.lean * 0.16 - a.block * 0.18;
+  f.body.rotation.z = Math.sin(a.phase) * 0.02 * w - a.hurt * 0.12;
   f.headPivot.rotation.x = -0.05 + a.hurt * 0.35 - a.lean * 0.1;
   f.headPivot.rotation.z = a.hurt * 0.25;
 
@@ -593,20 +600,25 @@ export function poseFighter(f, dt, st) {
   f.shield.visible = a.block > 0.15;
   f.shield.rotation.x = -0.2 - a.block * 0.5;
 
-  // hit reaction: whole body recoils, ring flashes
-  f.group.rotation.z = -a.hurt * 0.12;
+  // hit reaction: recoil lives on the body, the group keeps the movement facing
+  f.body.position.x = -a.hurt * 0.06;
+  f.body.rotation.x = a.hurt * 0.12;
   f.ring.material.opacity = 0.55 + 0.45 * Math.abs(Math.sin(st.clock * 3));
 
-  // death: fall on the back, limbs go limp
-  if (a.dead > 0.01) {
-    f.group.rotation.x = -ease(Math.min(1, a.dead)) * Math.PI / 2 * 0.92;
-    f.group.position.y = -ease(Math.min(1, a.dead)) * 0.1;
-    f.arms.right.pivot.rotation.x = -2.4 * a.dead;
-    f.arms.left.pivot.rotation.x = -2.1 * a.dead;
-  } else {
-    f.group.rotation.x = 0;
+  // death: tip over around the feet. pivot lives at ground level, so shifting the
+  // body backwards keeps him on the floor instead of standing in the ground.
+  const fall = ease(Math.min(1, a.dead));
+  f.pivot.rotation.x = -fall * Math.PI / 2 * 0.94;
+  f.body.position.z = fall * 0.22;
+  if (fall > 0.02) {
+    // limp limbs only while dying: writing these every frame used to pin the
+    // arms at rest and the attack swing never showed
+    f.arms.right.pivot.rotation.x = -2.4 * fall;
+    f.arms.left.pivot.rotation.x = -2.1 * fall;
+    f.legs.left.pivot.rotation.x = Math.max(f.legs.left.pivot.rotation.x, 0) - 0.5 * fall;
+    f.legs.right.pivot.rotation.x = Math.max(f.legs.right.pivot.rotation.x, 0) - 0.5 * fall;
+    f.headPivot.rotation.x = -0.3 * fall;
   }
-
 }
 
 export function triggerSwing(f) {

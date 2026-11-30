@@ -33,8 +33,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from stable_baselines3 import PPO
 
-from env.pro_vec_env import (ARMOR_TIERS, ARENA_BOUND, MELEE_POOL, REACH, TECHNIQUES,
-                            WEAPON_AXE, ProArena)
+from env.pro_vec_env import (ARMOR_TIERS, ARENA_BOUND, MELEE_POOL, RANGED_TYPES, REACH,
+                            TECHNIQUES, WEAPON_AXE, ProArena)
 
 ROOT = Path(__file__).resolve().parent
 FONT_DIR = "/usr/share/fonts/truetype/dejavu"
@@ -119,6 +119,7 @@ class Observer:
         a = self.arena
         self.blasts: list[dict] = []
         self.hits: list[dict] = []
+        self.obstacles_by: dict[int, str] = {}
         orig_explode = a._explode
 
         def explode(target, caster, power, falloff, self_power, self_falloff, **kw):
@@ -134,6 +135,24 @@ class Observer:
 
         a._explode = explode
 
+        orig_obstacle = a._add_obstacle
+
+        def add_obstacle(mid, ttl=12.0, mask=None):
+            # one block per cell: the arena places barricades at a midpoint, which
+            # can land on the cell of an existing block. Shift to a free neighbour
+            # instead of stacking two barricades in the same cube.
+            mid = np.array(mid, np.float32).reshape(1, -1).copy()
+            mid[0] = self._free_cell(mid[0])
+            before = int(a.obstacle_n[0])
+            out = orig_obstacle(mid, ttl, mask=mask)
+            after = int(a.obstacle_n[0])
+            for slot in range(before, after):
+                self.obstacles_by[slot] = self._last_actor
+            return out
+
+        a._add_obstacle = add_obstacle
+        self._last_actor = "ai"
+
         orig_damage = a._damage
 
         def damage(B, raw, **kw):
@@ -147,6 +166,37 @@ class Observer:
 
         a._damage = damage
 
+    def _free_cell(self, target) -> np.ndarray:
+        """Nearest cell centre that holds no wall, pit or barricade yet."""
+        a = self.arena
+        taken = set()
+        for i in range(int(a.terrain.wall_count[0])):
+            taken.add(_snap(a.terrain.wall_points[0, i]))
+        for i in range(int(a.terrain.hole_count[0])):
+            if float(a.terrain.hole_radii[0, i]) > 0.0:
+                taken.add(_snap(a.terrain.hole_centers[0, i]))
+        for i in range(int(a.obstacle_n[0])):
+            if float(a.obstacle_ttl[0, i]) > 0.0:
+                taken.add(_snap(a.obstacles[0, i]))
+        base = _snap(target)
+        if base not in taken:
+            return np.array(base, np.float32)
+        for ring in range(1, 4):
+            best = None
+            for dx in range(-ring, ring + 1):
+                for dz in range(-ring, ring + 1):
+                    if max(abs(dx), abs(dz)) != ring:
+                        continue
+                    cell = (base[0] + dx, base[1] + dz)
+                    if cell in taken:
+                        continue
+                    dist = (cell[0] - target[0]) ** 2 + (cell[1] - target[1]) ** 2
+                    if best is None or dist < best[0]:
+                        best = (dist, cell)
+            if best is not None:
+                return np.array(best[1], np.float32)
+        return np.array(base, np.float32)
+
     def _note(self, text: str) -> None:
         if not self.log or self.log[-1] != text:
             self.log.append(text)
@@ -159,6 +209,7 @@ class Observer:
         act = int(np.asarray(self.model.predict(obs, deterministic=not self.stochastic)[0]).reshape(-1)[0])
         hp_before = {"ai": float(a.L.hp[0]), "enemy": float(a.E.hp[0])}
         self.blasts, self.hits = [], []
+        self._last_actor = "ai"
         _, _, term, trunc, done, info = a.step(np.array([act]))
         tech = int(info["tech"][0])
         if tech > 0:
@@ -228,16 +279,97 @@ class Observer:
         pits = [[float(t.hole_centers[0, i, 0]), float(t.hole_centers[0, i, 1]),
                  float(t.hole_radii[0, i])]
                 for i in range(int(t.hole_count[0])) if float(t.hole_radii[0, i]) > 0.0]
+        # voxel-ish grid: everything the arena places on the floor is snapped to a
+        # 1-block lattice, so nothing can stand at an angle or overlap
+        obstacles = []
+        for i in range(int(a.obstacle_n[0])):
+            gx, gz = _snap(a.obstacles[0, i])
+            obstacles.append([gx, gz, float(a.obstacle_ttl[0, i]),
+                              self.obstacles_by.get(i, "ai")])
+        walls_g = []
+        for i in range(int(t.wall_count[0])):
+            walls_g.append(list(_snap(t.wall_points[0, i])))
+        pits_g = [[*_snap(t.hole_centers[0, i]), float(t.hole_radii[0, i])]
+                  for i in range(int(t.hole_count[0])) if float(t.hole_radii[0, i]) > 0.0]
+        hills_g = [[*_snap(c), float(r), float(h)]
+                   for c, r, h in zip(t.hill_centers[0], t.hill_radii[0], t.hill_heights[0])
+                   if r > 0 and h > 0]
         return {
             "ai": side(L), "enemy": side(E), "distance": d,
-            "obstacles": [[float(a.obstacles[0, i, 0]), float(a.obstacles[0, i, 1]),
-                           float(a.obstacle_ttl[0, i])] for i in range(int(a.obstacle_n[0]))],
+            "grid": {"bound": ARENA_BOUND},
+            "loadout_ai": self.loadout("ai"),
+            "loadout_enemy": self.loadout("enemy"),
+            "obstacles": obstacles,
             "step": int(a.step_count[0]), "log": list(self.log),
-            "hills": [[float(c[0]), float(c[1]), float(r), float(h)]
-                      for c, r, h in zip(t.hill_centers[0], t.hill_radii[0], t.hill_heights[0])
-                      if r > 0 and h > 0],
-            "walls": walls, "pits": pits,
+            "hills": hills_g, "walls": walls_g, "pits": pits_g,
         }
+
+    # ---- inventory & loadouts (the viewer can hand a kit to either fighter)
+    def loadout(self, who: str) -> dict:
+        B = self.arena.L if who == "ai" else self.arena.E
+        i = 0
+        return {
+            "weapon": int(B.weapon[i]),
+            "weapon_name": MELEE_POOL[int(B.weapon[i])].weapon_id,
+            "damage": float(B.dmg()[i]),
+            "armor": int(B.armor[i]),
+            "ranged_type": int(B.ranged_type[i]),
+            "ranged_name": RANGED_TYPES[int(B.ranged_type[i])].ranged_id,
+            "shield": bool(B.has_shield[i]),
+            "items": {
+                "blocks": int(B.blocks[i]),
+                "cobwebs": int(B.cobwebs[i]),
+                "lava": int(B.lava_bk[i]),
+                "water": int(B.water_bk[i]),
+                "gaps": int(B.gaps[i]),
+                "splashes": int(B.splashes[i]),
+                "pearls": int(B.pearls[i]),
+                "buffs": int(B.buffs[i]),
+                "ranged": int(B.ranged[i]),
+                "crystals": int(B.crystals[i]),
+                "obsidian": int(B.obsidian[i]),
+                "anchors": int(B.anchors[i]),
+                "minecarts": int(B.minecarts[i]),
+            },
+        }
+
+    def give_kit(self, who: str, kit: dict) -> dict:
+        """Overwrite one fighter's loadout. `kit` holds only the fields to change.
+
+        The opponent brain reads the same arrays, so a kit handed to the scripted
+        pro is used by its normal decision making (it will spend the blocks on a
+        barricade, the crystals on a blast, and so on).
+        """
+        B = self.arena.L if who == "ai" else self.arena.E
+        i = 0
+        items = kit.get("items") or {}
+        if "weapon" in kit:
+            B.weapon[i] = int(np.clip(int(kit["weapon"]), 0, len(MELEE_POOL) - 1))
+        if "armor" in kit:
+            B.armor[i] = int(np.clip(int(kit["armor"]), 0, len(ARMOR_TIERS) - 1))
+        if "ranged_type" in kit:
+            B.ranged_type[i] = int(np.clip(int(kit["ranged_type"]), 0, len(RANGED_TYPES) - 1))
+        if "shield" in kit:
+            B.has_shield[i] = bool(kit["shield"])
+        field = {
+            "blocks": "blocks", "cobwebs": "cobwebs", "lava": "lava_bk", "water": "water_bk",
+            "gaps": "gaps", "splashes": "splashes", "pearls": "pearls", "buffs": "buffs",
+            "ranged": "ranged", "crystals": "crystals", "obsidian": "obsidian",
+            "anchors": "anchors", "minecarts": "minecarts",
+        }
+        for key, attr in field.items():
+            if key in items:
+                arr = getattr(B, attr)
+                arr[i] = max(0.0, min(99.0, float(items[key])))
+        if "shield" in kit and not kit["shield"]:
+            B.shield_up[i] = False
+        self._note(f"набор выдан: {'ИИ' if who == 'ai' else 'противник'}")
+        return self.loadout(who)
+
+
+def _snap(pos) -> tuple[float, float]:
+    """Snap a world position to the centre of its 1-block cell."""
+    return (float(np.floor(float(pos[0])) + 0.5), float(np.floor(float(pos[1])) + 0.5))
 
 
 # ---------------------------------------------------------------------- renderer
@@ -656,13 +788,28 @@ setInterval(refresh, __PERIOD__);
         def do_POST(self):  # noqa: N802
             path = self.path.split("?")[0]
             length = int(self.headers.get("Content-Length") or 0)
-            if length:
-                self.rfile.read(length)
+            raw = self.rfile.read(length) if length else b""
             if path == "/api/tick":
                 advance()
             elif path == "/api/toggle":
                 st["pause"] = not st["pause"]
                 self._send(200, json.dumps({"ok": True, "live": live and not st["pause"]}).encode(),
+                           "application/json")
+                return
+            elif path == "/api/kit":
+                # share a kit between the fighters or hand one out; body is JSON
+                try:
+                    body = json.loads(raw.decode() or "{}") if raw else {}
+                except (ValueError, NameError):
+                    body = {}
+                who = str(body.get("who", "ai"))
+                who = who if who in ("ai", "enemy") else "ai"
+                kit = body.get("kit")
+                with lock:
+                    if kit is None:                       # copy the other side's kit
+                        kit = obs.loadout("enemy" if who == "ai" else "ai")
+                    loadout = obs.give_kit(who, kit)
+                self._send(200, json.dumps({"ok": True, "who": who, "loadout": loadout}).encode(),
                            "application/json")
                 return
             elif path == "/api/speed":
